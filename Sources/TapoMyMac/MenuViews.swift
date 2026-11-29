@@ -7,12 +7,19 @@ extension Detection {
 }
 
 struct MenuPanel: View {
+    static let width: CGFloat = 354
+
     @ObservedObject var watcher: Watcher
     let showCameras: () -> Void
+    let showDashboard: () -> Void
     let showHistory: () -> Void
     let showLive: (Camera) -> Void
     let showClip: (CameraAlert) -> Void
     let quit: () -> Void
+
+    private let visibleCameraLimit = 5
+    private let cameraRowHeight: CGFloat = 40
+    private let cameraRowSpacing: CGFloat = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -23,26 +30,36 @@ struct MenuPanel: View {
             Text("Cameras").font(.caption).foregroundStyle(.secondary)
             if watcher.cameras.isEmpty {
                 Text("Add a camera to start watching.").foregroundStyle(.secondary)
-            } else {
+            } else if watcher.cameras.count > visibleCameraLimit {
                 ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(watcher.cameras) { camera in
-                            cameraRow(camera, state: watcher.states[camera.id] ?? CameraState())
-                        }
-                    }
-                }.frame(maxHeight: min(CGFloat(watcher.cameras.count) * 46, 240))
+                    cameraRows
+                }
+                .frame(height: CGFloat(visibleCameraLimit) * (cameraRowHeight + cameraRowSpacing) - cameraRowSpacing)
+            } else {
+                cameraRows
             }
             Divider()
             Toggle("Motion Notifications", isOn: $watcher.motionAlerts)
             Toggle("Person Notifications", isOn: $watcher.personAlerts)
             Divider()
+            menuButton("All Cameras…", action: showDashboard)
             menuButton("Alert History…", action: showHistory)
             menuButton("Manage Cameras…", action: showCameras)
             menuButton("Quit Tapo My Mac", action: quit)
         }
         .toggleStyle(.checkbox)
         .padding(14)
-        .frame(width: 354, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var cameraRows: some View {
+        VStack(spacing: cameraRowSpacing) {
+            ForEach(watcher.cameras) { camera in
+                cameraRow(camera, state: watcher.states[camera.id] ?? CameraState())
+                    .frame(height: cameraRowHeight)
+            }
+        }
     }
 
     private func cameraRow(_ camera: Camera, state: CameraState) -> some View {
@@ -92,6 +109,13 @@ struct MenuPanel: View {
 }
 
 struct CameraSettings: View {
+    private struct DiscoveredCamera: Identifiable {
+        let host: String
+        let port: Int
+        let name: String
+        var id: String { host }
+    }
+
     @ObservedObject var watcher: Watcher
     @State private var draft = Camera()
     @State private var credentials = Credentials()
@@ -102,6 +126,11 @@ struct CameraSettings: View {
     @State private var test: CameraWorker?
     @State private var testToken: UUID?
     @State private var confirmingRemoval = false
+    @State private var showingScan = false
+    @State private var scanWorker: CameraWorker?
+    @State private var scanToken: UUID?
+    @State private var scanMessage = ""
+    @State private var discovered: [DiscoveredCamera] = []
 
     var body: some View {
         HSplitView {
@@ -117,6 +146,11 @@ struct CameraSettings: View {
                 }
                 sidebarRow("Add Camera", systemImage: "plus", selected: selected == nil) { select(nil) }
                     .padding(.horizontal, 7)
+                sidebarRow("Scan for Cameras…", systemImage: "dot.radiowaves.left.and.right", selected: false) {
+                    showingScan = true
+                    scanNetwork()
+                }
+                .padding(.horizontal, 7)
             }
             .padding(.vertical, 14)
             .frame(minWidth: 170, idealWidth: 190, maxWidth: 240, maxHeight: .infinity)
@@ -165,7 +199,98 @@ struct CameraSettings: View {
                 }
             }
         }
-        .onDisappear { cancelTest() }
+        .sheet(isPresented: $showingScan, onDismiss: cancelScan) { scanSheet }
+        .onDisappear {
+            cancelTest()
+            cancelScan()
+        }
+    }
+
+    private var scanSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Scan for Cameras").font(.title2.bold())
+            if !discovered.isEmpty {
+                List(discovered.sorted { $0.host.localizedStandardCompare($1.host) == .orderedAscending }) { camera in
+                    let saved = watcher.cameras.first { $0.host == camera.host && $0.port == camera.port }
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(saved?.name ?? camera.name).font(.headline)
+                            Text("\(camera.host):\(String(camera.port))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(saved == nil ? "Use Camera" : "Edit") {
+                            select(saved)
+                            if saved == nil {
+                                draft.name = camera.name
+                                draft.host = camera.host
+                                port = String(camera.port)
+                            }
+                            showingScan = false
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(minHeight: 130, idealHeight: 170, maxHeight: 280)
+            }
+            if !scanMessage.isEmpty {
+                HStack(spacing: 8) {
+                    if scanToken != nil { ProgressView().controlSize(.small) }
+                    Text(scanMessage).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Button("Scan Again", action: scanNetwork).disabled(scanToken != nil)
+                Spacer()
+                Button("Done") { showingScan = false }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 435)
+    }
+
+    private func scanNetwork() {
+        cancelScan()
+        let token = UUID()
+        scanToken = token
+        scanMessage = "Looking for Tapo cameras on your network…"
+        discovered = []
+        do {
+            scanWorker = try CameraWorker(action: "discover") { message in
+                guard scanToken == token else { return }
+                switch message.kind {
+                case "camera":
+                    guard let host = message.host, let port = message.port,
+                          let name = message.name, IPv4Address(host) != nil,
+                          (1...65535).contains(port) else { return }
+                    if !discovered.contains(where: { $0.host == host }) {
+                        discovered.append(DiscoveredCamera(host: host, port: port, name: name))
+                    }
+                case "discoveryComplete":
+                    scanMessage = discovered.isEmpty ? "No cameras replied. Check Local Network permission or enter the address manually." : ""
+                case "error":
+                    scanMessage = message.message ?? "The camera scan failed."
+                default:
+                    break
+                }
+            } onExit: {
+                guard scanToken == token else { return }
+                scanToken = nil
+                scanWorker = nil
+                if scanMessage == "Looking for Tapo cameras on your network…" {
+                    scanMessage = "The camera scan didn’t finish. Try again."
+                }
+            }
+        } catch {
+            scanToken = nil
+            scanMessage = error.localizedDescription
+        }
+    }
+
+    private func cancelScan() {
+        scanToken = nil
+        scanWorker?.stop()
+        scanWorker = nil
     }
 
     private var valid: Bool {

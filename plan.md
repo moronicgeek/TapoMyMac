@@ -8,8 +8,8 @@ Build a native Swift menu bar app that watches multiple cameras, shows their con
 
 ### 1. Menu bar, settings, and notifications
 
-- Use one menu bar icon for activity across all cameras. Keep the viewfinder shape fixed and change its center symbol and the color of the whole icon together. Show a monochrome camera when idle, a yellow motion trail for general motion, and a red person silhouette for a person. Person activity takes priority when both event types are active. In the menu, show each camera by name with its connection and activity status. Show setup guidance when the camera list is empty.
-- On hover, show a tooltip with one line per camera currently reporting activity. Include the camera’s display name and whether it reports motion, a person, or both. List every active camera, including muted cameras, and update the list as activity starts or clears.
+- Use one menu bar icon for activity across all cameras. Keep the viewfinder shape fixed and change its center symbol and the color of the whole icon together. Show a monochrome camera when idle, a yellow motion trail for general motion, and a red person silhouette for a person. Hold the highlight for at least eight seconds from a new detection so brief events are visible. Person activity takes priority while both event types are highlighted. In the menu, show each camera by name with its connection and activity status. Show setup guidance when the camera list is empty.
+- On hover, show a tooltip with one line per camera contributing to the icon. Include the camera’s display name and detection type, and mark recent activity whose detection has cleared. Include muted cameras.
 - Let users add, edit, and remove cameras. Give each camera a stable identifier and save its display name, address, and ONVIF port in local preferences. Store each camera’s Camera Account credentials and optional TP-Link sign-in password in Keychain.
 - Put **Mute All Notifications** and a mute toggle for each camera in the menu. Keep each camera’s mute setting when global mute is toggled. Save both kinds of mute locally so they survive an app restart.
 - Keep separate app-wide toggles for general motion and person notifications. Send an alert only when its event type is enabled and both the global and source-camera mute are off. Continue watching and showing activity while muted.
@@ -18,6 +18,8 @@ Build a native Swift menu bar app that watches multiple cameras, shows their con
 #### Menu bar dropdown
 
 Click the icon to open the dropdown. Put **Mute All Notifications** above the camera list. Each camera row shows its name, activity, connection status, and a bell button that toggles its notifications. Place **Motion Notifications**, **Person Notifications**, **Alert History…**, **Manage Cameras…**, and **Quit Tapo My Mac** below the list.
+
+Size the dropdown to the camera count up to five full rows. When there are more than five cameras, scroll the camera list while keeping the menu actions visible.
 
 ![Menu bar dropdown mock-up showing a person at Front Door and motion at muted Garden](docs/mockups/menu-bar-dropdown.png)
 
@@ -34,6 +36,8 @@ Give each camera its own **Live View** action, available even when there’s no 
 #### Manage Cameras window
 
 Open **Manage Cameras…** from the menu bar. The sidebar lists each saved camera and its connection status. Select a camera to edit its settings, or choose **+ Add Camera** to open the form.
+
+Choose **Scan for Cameras…** to discover nearby Tapo cameras over UDP on the local network. Selecting a new camera fills the name, address, and default ONVIF port. Enter its Camera Account credentials before testing and saving. Cameras that are already saved can be opened for editing from the results.
 
 Enter a display name, the camera’s local IP address and ONVIF port, and its Camera Account username and password. Default the port to 2020 for Tapo. The separate TP-Link sign-in password is optional during setup and may be needed for SD-card playback. Choose **Test Connection** to check the ONVIF connection and credentials, then choose **Add Camera** to save the camera and start its watcher. Repeat for each camera.
 
@@ -53,6 +57,7 @@ Enter a display name, the camera’s local IP address and ONVIF port, and its Ca
 
 - Open the selected camera’s current RTSP feed on demand in a player window. Open in **High Quality** at the resolution delivered by the camera’s main stream, and offer **Standard** for a lighter preview. Show the current resolution, connection progress, and an error if the feed can’t open. Use the camera’s stored Camera Account credentials and connect over the local network. Stop the stream when the player closes.
 - Standard Live View played on the C320WS during the local test. Verify High Quality on the same camera and check that switching streams updates the displayed resolution.
+- Open **All Cameras…** from the menu bar for a resizable dashboard with one High Quality live tile per configured camera. Let each tile open the camera’s individual High Quality view. Show an error in any tile whose feed can’t open. Closing the dashboard stops its preview streams while the alert watchers keep running.
 
 #### Alert recordings
 
