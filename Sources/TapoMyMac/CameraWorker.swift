@@ -43,7 +43,11 @@ final class CameraWorker {
         process.executableURL = python
         process.arguments = ["-B", "-u", helper.path]
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        let searchPaths: [String?] = [
+            bundle.executableURL?.deletingLastPathComponent().path(percentEncoded: false),
+            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+        ]
+        environment["PATH"] = searchPaths.compactMap { $0 }.joined(separator: ":")
         for key in environment.keys {
             if key.lowercased().hasSuffix("_proxy") || key.starts(with: "PYTHON") {
                 environment.removeValue(forKey: key)

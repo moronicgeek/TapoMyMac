@@ -13,9 +13,7 @@ Click an alert or an entry in today’s Alert History to look up the SD-card rec
 
 ## Install from a release
 
-Open [GitHub Releases](https://github.com/moronicgeek/TapoMyMac/releases) and choose the macOS ZIP for Apple silicon (`arm64`) or Intel (`x86_64`). Unzip it, drag **Tapo My Mac** into Applications, and open it. The app needs macOS 14 or later and includes its Python camera runtime.
-
-For SD-card clip playback, install FFmpeg separately so both `ffmpeg` and `ffprobe` are available. Homebrew's `brew install ffmpeg` provides both. Discovery, live feeds, and alerts work without this step.
+Open [GitHub Releases](https://github.com/moronicgeek/TapoMyMac/releases) and choose the macOS ZIP for Apple silicon (`arm64`) or Intel (`x86_64`). Unzip it, drag **Tapo My Mac** into Applications, and open it. The app needs macOS 14 or later and includes its Python camera runtime, `ffmpeg`, and `ffprobe`.
 
 ## Build and run locally
 
@@ -53,7 +51,9 @@ Scripts/package-release.sh
 
 The script writes a ZIP and SHA-256 checksum to `.build/release` for the architecture of the build Mac. A local run without a signing identity creates an `-adhoc` test archive. A signed run without a notary profile creates a `-signed-unnotarized` archive. Draft releases require notarization for both architectures.
 
-Before creating a release tag, review the bundled codec linkage and make the notices and exact corresponding source for the distributed libraries available. The PyAV 17.1.0 wheel bundles FFmpeg, including x264 and x265, through its [8.1.1-2 build recipe](https://github.com/PyAV-Org/pyav-ffmpeg/tree/8.1.1-2). The separate FFmpeg CLI installation for SD-card clips does not cover these bundled libraries. Once the review and source distribution are complete, set the GitHub Actions repository variable `TAPO_RELEASE_DISTRIBUTION_READY` to `true` to enable release uploads. See [FFmpeg's redistribution checklist](https://ffmpeg.org/legal.html).
+The release's SD-card tools are built from the [official FFmpeg 8.1.3 source](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz) with GPL and nonfree options disabled. The app includes that exact archive, configuration, and license notices in `Contents/Resources/FFmpeg`. See [FFmpeg's redistribution checklist](https://ffmpeg.org/legal.html).
+
+Before creating a release tag, review the bundled codec linkage and make the notices and exact corresponding source for the distributed libraries available. The separately bundled PyAV 17.1.0 wheel carries FFmpeg libraries, including x264 and x265, through its [8.1.1-2 build recipe](https://github.com/PyAV-Org/pyav-ffmpeg/tree/8.1.1-2). The source included for the SD-card tools covers FFmpeg 8.1.3; PyAV's libraries require their own review and corresponding source. Once that work is complete, set the GitHub Actions repository variable `TAPO_RELEASE_DISTRIBUTION_READY` to `true` to enable release uploads.
 
 ## Camera setup
 

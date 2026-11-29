@@ -10,6 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 app="$tmp/Tapo My Mac.app"
 plist="$app/Contents/Info.plist"
 runtime="$app/Contents/Resources/CameraRuntime"
+executables="$app/Contents/MacOS"
 python_version=3.13.18
 python_minor="${python_version%.*}"
 version="${TAPO_RELEASE_VERSION:-$(plutil -extract CFBundleShortVersionString raw Support/Info.plist)}"
@@ -35,6 +36,8 @@ uv pip install --python "$python" --only-binary :all: \
     --target "$source_runtime/lib/python$python_minor/site-packages" -r Support/requirements.txt 'av==17.1.0'
 
 TAPO_APP_BUNDLE="$app" TAPO_BUILD_CONFIGURATION=release Scripts/build-app.sh "$python"
+Scripts/build-ffmpeg.sh "$executables" "$app/Contents/Resources/FFmpeg"
+cp Scripts/build-ffmpeg.sh "$app/Contents/Resources/FFmpeg/"
 /usr/bin/ditto "$source_runtime" "$runtime"
 # Keep only the interpreter entry points. Other command scripts can contain build-time shebangs.
 find "$runtime/bin" -type f ! -name "python$python_minor" -delete
@@ -59,6 +62,8 @@ while IFS= read -r -d '' code; do
         "$runtime/bin/python$python_minor"|*.dylib|*.so) codesign "${sign_args[@]}" "$code" ;;
     esac
 done < <(find "$runtime" -type f -print0)
+codesign "${sign_args[@]}" "$executables/ffmpeg"
+codesign "${sign_args[@]}" "$executables/ffprobe"
 codesign "${sign_args[@]}" "$app"
 codesign --verify --deep --strict "$app"
 
@@ -82,9 +87,15 @@ install_test="$tmp/Install Test"
 /usr/bin/ditto -x -k "$tmp/$archive" "$install_test"
 installed_app="$install_test/Tapo My Mac.app"
 installed_python="$installed_app/Contents/Resources/CameraRuntime/bin/python3"
+installed_executables="$installed_app/Contents/MacOS"
+architecture="$(uname -m)"
 codesign --verify --deep --strict "$installed_app"
-lipo -verify_arch "$(uname -m)" "$installed_app/Contents/MacOS/TapoMyMac"
-lipo -verify_arch "$(uname -m)" "$installed_python"
+lipo "$installed_executables/TapoMyMac" -verify_arch "$architecture"
+lipo "$installed_python" -verify_arch "$architecture"
+for tool in ffmpeg ffprobe; do
+    codesign --verify --strict "$installed_executables/$tool"
+    lipo "$installed_executables/$tool" -verify_arch "$architecture"
+done
 env -i PATH=/usr/bin:/bin "$installed_python" -IB - "$installed_app/Contents/Resources/camera_bridge.py" <<'PY'
 import runpy
 import sys
@@ -93,6 +104,8 @@ import av, kasa, onvif, pytapo
 assert callable(runpy.run_path(sys.argv[1])["main"])
 PY
 env -i PATH=/usr/bin:/bin "$installed_python" -B -m unittest discover -s Tests/CameraBridge
+env -i PATH="$installed_executables:/usr/bin:/bin" "$installed_python" -IB \
+    Tests/CameraBridge/check_packaged_playback.py "$installed_executables"
 if [[ -n "$notary_profile" ]]; then
     xcrun stapler validate "$installed_app"
     syspolicy_check distribution "$installed_app"
