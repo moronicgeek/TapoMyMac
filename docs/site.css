@@ -86,7 +86,12 @@ h3, dt {
     letter-spacing: -.025em;
 }
 
-.brand { text-decoration: none; }
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: .6rem;
+    text-decoration: none;
+}
 
 nav {
     display: flex;
