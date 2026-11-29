@@ -11,8 +11,8 @@ final class CameraWorker {
 
     init(
         action: String,
-        camera: Camera,
-        credentials: Credentials,
+        camera: Camera? = nil,
+        credentials: Credentials? = nil,
         fields: [String: Any] = [:],
         onMessage: @escaping @MainActor (HelperMessage) -> Void,
         onExit: @escaping @MainActor () -> Void
@@ -28,11 +28,13 @@ final class CameraWorker {
 
         var request = fields
         request["action"] = action
-        request["host"] = camera.host
-        request["port"] = camera.port
-        request["username"] = credentials.username
-        request["password"] = credentials.password
-        request["playbackPassword"] = credentials.playbackPassword
+        if let camera, let credentials {
+            request["host"] = camera.host
+            request["port"] = camera.port
+            request["username"] = credentials.username
+            request["password"] = credentials.password
+            request["playbackPassword"] = credentials.playbackPassword
+        }
         let data = try JSONSerialization.data(withJSONObject: request) + Data([10])
 
         process.executableURL = URL(fileURLWithPath: python)
@@ -81,8 +83,8 @@ final class CameraWorker {
             child.waitUntilExit()
             DispatchQueue.main.async { onExit() }
         }
-        if action == "test" || action == "clip" {
-            let limit = action == "test" ? 30.0 : 240.0
+        let limits = ["test": 30.0, "clip": 240.0, "discover": 12.0]
+        if let limit = limits[action] {
             DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self] in
                 guard let self, self.process.isRunning, !self.stopping else { return }
                 self.stop()

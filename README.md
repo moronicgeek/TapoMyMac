@@ -7,7 +7,8 @@ Click an alert or an entry in today’s Alert History to look up the SD-card rec
 ## Project status
 
 - Tapo My Mac connected to a C320WS, played its Standard Live View, and submitted both motion and person notifications to macOS. Both notifications appeared in Alert History.
-- A separate SD-card playback test downloaded and verified a recording. Opening the recording that matches a specific alert and testing High Quality Live View on the physical camera are still in progress.
+- Local testing found two Tapo cameras, played an SD-card clip opened from Alert History, and verified the blue app icon on a camera notification.
+- **All Cameras…** opens a dashboard with a High Quality live tile for each configured camera. Simultaneous High Quality playback across multiple physical cameras is still unverified.
 - See [plan.md](plan.md) for the verification checklist.
 
 ## Build and run locally
@@ -20,7 +21,7 @@ Scripts/build-app.sh
 open '.build/Tapo My Mac.app'
 ```
 
-Open **Manage Cameras…** from the menu bar. Use the camera’s local IPv4 address, ONVIF port, and Tapo Camera Account. Choose **Test Connection**, then **Add Camera**. Allow local network access and notifications if macOS prompts you.
+Open **Manage Cameras…** from the menu bar. Choose **Scan for Cameras…** on your local network or enter the camera’s local IPv4 address and ONVIF port manually. Enter the camera’s Tapo Camera Account, choose **Test Connection**, then **Add Camera**. Allow local network access and notifications if macOS prompts you.
 
 ## Camera setup
 

@@ -10,7 +10,8 @@ final class Watcher: ObservableObject {
     @Published var motionAlerts = true { didSet { defaults.set(motionAlerts, forKey: "motionAlerts") } }
     @Published var personAlerts = true { didSet { defaults.set(personAlerts, forKey: "personAlerts") } }
 
-    private let defaults = UserDefaults.standard
+    // Keep camera settings and alert history under their original domain.
+    private let defaults = UserDefaults(suiteName: "com.tapomymac.app") ?? .standard
     private let notifications = UNUserNotificationCenter.current()
     private var workers: [UUID: CameraWorker] = [:]
     private var workerTokens: [UUID: UUID] = [:]
@@ -50,6 +51,19 @@ final class Watcher: ObservableObject {
 
     func requestNotificationPermission() {
         notifications.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func sendTestNotification() {
+        notifications.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            Task { @MainActor in
+                guard let self, granted else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "Tapo My Mac"
+                content.body = "This is a test notification."
+                let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+                try? await self.notifications.add(request)
+            }
+        }
     }
 
     func save(_ camera: Camera, credentials: Credentials) throws {

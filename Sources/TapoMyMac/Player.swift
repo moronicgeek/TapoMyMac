@@ -21,6 +21,7 @@ final class Playback: ObservableObject {
     private var token: UUID?
     private var folder: URL?
     private var switchingQuality = false
+    private var openingRecording = false
 
     func open(camera: Camera, alert: CameraAlert?, quality: LiveQuality = .high) {
         stop()
@@ -56,7 +57,7 @@ final class Playback: ObservableObject {
                     self.open(camera: camera, alert: nil, quality: self.liveQuality)
                     return
                 }
-                if self.player == nil, !self.status.hasSuffix(".") {
+                if self.player == nil, !self.openingRecording, !self.status.hasSuffix(".") {
                     self.status = alert == nil ? "The live stream ended." : "Could not open the recording."
                 }
             }
@@ -84,6 +85,7 @@ final class Playback: ObservableObject {
     func stop() {
         token = nil
         switchingQuality = false
+        openingRecording = false
         worker?.stop()
         if worker == nil, let folder { try? FileManager.default.removeItem(at: folder) }
         worker = nil
@@ -113,16 +115,23 @@ final class Playback: ObservableObject {
                   name == (name as NSString).lastPathComponent,
                   name.hasSuffix(".mp4") else { return }
             let url = directory.appendingPathComponent(name)
-            let video = AVPlayer(url: url)
+            let asset = AVURLAsset(url: url)
             let videoID = token
+            openingRecording = true
+            status = "Opening recording…"
             Task { @MainActor [weak self] in
                 guard let self, self.token == videoID else { return }
+                defer {
+                    if self.token == videoID { self.openingRecording = false }
+                }
                 do {
-                    guard try await AVURLAsset(url: url).load(.isPlayable) else {
+                    let playable = try await asset.load(.isPlayable)
+                    guard self.token == videoID else { return }
+                    guard playable else {
                         self.status = "The downloaded recording could not be played."
                         return
                     }
-                    guard self.token == videoID else { return }
+                    let video = AVPlayer(playerItem: AVPlayerItem(asset: asset))
                     self.player = video
                     self.status = ""
                     video.play()
@@ -191,22 +200,31 @@ struct PlaybackWindow: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
             }
-            ZStack {
-                Color.black
-                if let player = playback.player {
-                    VideoPlayer(player: player)
-                } else if let frame = playback.frame {
-                    Image(nsImage: frame).resizable().scaledToFit()
-                }
-                if !playback.status.isEmpty {
-                    Text(playback.status)
-                        .foregroundStyle(.white)
-                        .padding(10)
-                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 7))
-                }
-            }
+            PlaybackSurface(playback: playback)
         }
         .frame(minWidth: 560, minHeight: 340)
         .onDisappear { playback.stop() }
+    }
+}
+
+struct PlaybackSurface: View {
+    @ObservedObject var playback: Playback
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player = playback.player {
+                RecordedVideoView(player: player)
+            } else if let frame = playback.frame {
+                Image(nsImage: frame).resizable().scaledToFit()
+            }
+            if !playback.status.isEmpty {
+                Text(playback.status)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(10)
+                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
     }
 }

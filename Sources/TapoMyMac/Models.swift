@@ -37,10 +37,13 @@ struct CameraAlert: Codable, Identifiable {
 }
 
 struct CameraState {
+    static let minimumHighlight: TimeInterval = 8
+
     var status = "Connecting…"
     var active = Set<Detection>()
     var alerts: [Detection: CameraAlert] = [:]
     private var lastActive = Set<Detection>()
+    private var highlightUntil: [Detection: Date] = [:]
 
     init(status: String = "Connecting…") {
         self.status = status
@@ -50,15 +53,24 @@ struct CameraState {
         active.compactMap { alerts[$0] }.max { $0.time < $1.time }
     }
 
-    mutating func record(_ detection: Detection, active isActive: Bool) -> Bool {
+    mutating func record(_ detection: Detection, active isActive: Bool, receivedAt: Date = .now) -> Bool {
         if isActive {
             active.insert(detection)
-            return lastActive.insert(detection).inserted
+            let started = lastActive.insert(detection).inserted
+            if started {
+                highlightUntil[detection] = receivedAt.addingTimeInterval(Self.minimumHighlight)
+            }
+            return started
         }
         active.remove(detection)
         lastActive.remove(detection)
         alerts[detection] = nil
         return false
+    }
+
+    func iconActivity(at time: Date) -> (detections: Set<Detection>, expiresAt: Date?) {
+        let recent = highlightUntil.filter { !active.contains($0.key) && $0.value > time }
+        return (active.union(recent.keys), recent.values.min())
     }
 }
 
@@ -70,6 +82,9 @@ struct HelperMessage: Decodable {
     let clockOffset: Double?
     let message: String?
     let frame: String?
+    let host: String?
+    let port: Int?
+    let name: String?
 }
 
 enum Keychain {

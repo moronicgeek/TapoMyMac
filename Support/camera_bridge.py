@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from datetime import datetime, timezone
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -342,6 +343,32 @@ def live_view(request):
                 send("frame", frame=base64.b64encode(bytes(packet)).decode("ascii"))
 
 
+async def discover_cameras():
+    from kasa import Discover
+
+    cameras = {}
+
+    def found(packet):
+        info = packet.get("discovery_response", {})
+        data = info.get("result", info)
+        if not isinstance(data, dict) or "IPCAMERA" not in str(data.get("device_type", "")).upper():
+            return
+        try:
+            address = IPv4Address(packet["meta"]["ip"])
+        except (ValueError, KeyError):
+            return
+        if address in cameras:
+            return
+        model = re.sub(r"[^A-Za-z0-9 ()_.-]", "", str(data.get("device_model") or ""))[:40].strip()
+        name = f"Tapo {model}" if model and not model.lower().startswith("tapo") else model
+        cameras[address] = name or "Tapo Camera"
+        send("camera", host=str(address), port=2020, name=cameras[address])
+
+    await Discover.discover(discovery_timeout=5, on_discovered_raw=found)
+    if not STOP.is_set():
+        send("discoveryComplete")
+
+
 def main():
     request = json.loads(sys.stdin.buffer.readline())
     threading.Thread(target=wait_for_close, daemon=True).start()
@@ -354,6 +381,8 @@ def main():
             download_clip(request)
         elif action == "live":
             live_view(request)
+        elif action == "discover":
+            asyncio.run(discover_cameras())
     except ModuleNotFoundError:
         send("error", message="Camera helper dependencies are missing. Run the setup script.")
     except Exception as error:
@@ -366,6 +395,8 @@ def main():
                 )
             elif action == "live":
                 message = "Could not open the live stream. Check the Camera Account and camera connection."
+            elif action == "discover":
+                message = "Could not scan the network. Check your Wi-Fi and Local Network permission."
             else:
                 message = "Could not start the camera connection."
             send("error", message=message)

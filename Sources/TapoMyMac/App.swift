@@ -19,10 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var watcher: Watcher!
     private var item: NSStatusItem!
     private let popover = NSPopover()
+    private var iconTimer: Timer?
     private var camerasWindow: NSWindow?
     private var historyWindow: NSWindow?
     private var videoWindow: NSWindow?
+    private var dashboardWindow: NSWindow?
     private let playback = Playback()
+    private let dashboard = CameraDashboard()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         watcher = Watcher()
@@ -37,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         popover.contentViewController = NSHostingController(rootView: MenuPanel(
             watcher: watcher,
             showCameras: { [weak self] in self?.showCameras() },
+            showDashboard: { [weak self] in self?.showDashboard() },
             showHistory: { [weak self] in self?.showHistory() },
             showLive: { [weak self] in self?.showLive($0) },
             showClip: { [weak self] in self?.showClip($0) },
@@ -47,17 +51,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         watcher.onStopped = { NSApp.reply(toApplicationShouldTerminate: true) }
         watcher.start()
         updateIcon()
+        if CommandLine.arguments.contains("--test-notification") {
+            watcher.sendTestNotification()
+        } else if !watcher.cameras.isEmpty {
+            watcher.requestNotificationPermission()
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        iconTimer?.invalidate()
         playback.stop()
+        dashboard.stop()
         return watcher.stopAll() ? .terminateNow : .terminateLater
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === videoWindow {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === videoWindow {
             playback.stop()
             videoWindow = nil
+        } else if window === dashboardWindow {
+            dashboard.stop()
+            dashboardWindow = nil
         }
     }
 
@@ -66,14 +81,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            if let controller = popover.contentViewController as? NSHostingController<MenuPanel> {
+                let availableHeight = button.window?.screen?.visibleFrame.height ?? 700
+                popover.contentSize = controller.sizeThatFits(
+                    in: NSSize(width: MenuPanel.width, height: availableHeight)
+                )
+            }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }
 
     private func updateIcon() {
-        let active = watcher.cameras.compactMap { camera -> (String, Set<Detection>)? in
-            guard let detections = watcher.states[camera.id]?.active, !detections.isEmpty else { return nil }
-            return (camera.name, detections)
+        let now = Date()
+        var nextExpiry: Date?
+        let active = watcher.cameras.compactMap { camera -> (String, Set<Detection>, Bool)? in
+            guard let state = watcher.states[camera.id] else { return nil }
+            let activity = state.iconActivity(at: now)
+            if let expiry = activity.expiresAt {
+                nextExpiry = min(nextExpiry ?? expiry, expiry)
+            }
+            guard !activity.detections.isEmpty else { return nil }
+            return (camera.name, activity.detections, state.active.isEmpty)
         }
         let person = active.contains { $0.1.contains(.person) }
         let detection: Detection? = person ? .person : (active.isEmpty ? nil : .motion)
@@ -81,15 +109,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if active.isEmpty {
             tooltip = "Tapo My Mac"
         } else {
-            tooltip = active.map { name, detections in
+            tooltip = active.map { name, detections, recent in
                 let types = detections.count == 2 ? "Person and motion" :
                     (detections.contains(.person) ? "Person detected" : "Motion detected")
-                return "\(name) — \(types)"
+                return recent ? "\(name) — Recent activity (\(types))" : "\(name) — \(types)"
             }.joined(separator: "\n")
         }
         item.button?.image = statusIcon(detection)
         item.button?.setAccessibilityLabel(tooltip)
         item.button?.toolTip = tooltip
+        iconTimer?.invalidate()
+        iconTimer = nil
+        if let nextExpiry {
+            let timer = Timer(timeInterval: max(0.01, nextExpiry.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.updateIcon() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            iconTimer = timer
+        }
     }
 
     private func showCameras() {
@@ -110,8 +147,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func showLive(_ camera: Camera) {
+        dashboardWindow?.close()
         showVideo("\(camera.name) — Live View")
         playback.open(camera: camera, alert: nil)
+    }
+
+    private func showDashboard() {
+        if playback.liveCamera != nil { videoWindow?.close() }
+        if dashboardWindow == nil {
+            let content = CameraDashboardWindow(
+                watcher: watcher, dashboard: dashboard,
+                showCameras: { [weak self] in self?.showCameras() },
+                showLive: { [weak self] in self?.showLive($0) }
+            )
+            let window = makeWindow("Tapo My Mac — All Cameras", content: content)
+            window.setContentSize(NSSize(width: 850, height: 560))
+            window.center()
+            dashboardWindow = window
+        }
+        dashboard.update(watcher.cameras)
+        present(dashboardWindow)
     }
 
     private func showClip(_ alert: CameraAlert) {
