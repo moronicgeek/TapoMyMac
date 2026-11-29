@@ -1,0 +1,118 @@
+import Foundation
+import Darwin
+
+@MainActor
+final class CameraWorker {
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+    private var stopping = false
+    private let action: String
+
+    init(
+        action: String,
+        camera: Camera,
+        credentials: Credentials,
+        fields: [String: Any] = [:],
+        onMessage: @escaping @MainActor (HelperMessage) -> Void,
+        onExit: @escaping @MainActor () -> Void
+    ) throws {
+        self.action = action
+        guard
+            let helper = Bundle.main.url(forResource: "camera_bridge", withExtension: "py"),
+            let python = Bundle.main.object(forInfoDictionaryKey: "CameraPython") as? String,
+            FileManager.default.isExecutableFile(atPath: python)
+        else {
+            throw WorkerError.missingRuntime
+        }
+
+        var request = fields
+        request["action"] = action
+        request["host"] = camera.host
+        request["port"] = camera.port
+        request["username"] = credentials.username
+        request["password"] = credentials.password
+        request["playbackPassword"] = credentials.playbackPassword
+        let data = try JSONSerialization.data(withJSONObject: request) + Data([10])
+
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = ["-B", "-u", helper.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        for key in environment.keys {
+            if key.lowercased().hasSuffix("_proxy") || key.starts(with: "PYTHON") {
+                environment.removeValue(forKey: key)
+            }
+        }
+        process.environment = environment
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        do {
+            try input.fileHandleForWriting.write(contentsOf: data)
+        } catch {
+            stop()
+            throw WorkerError.inputFailed
+        }
+
+        let outputHandle = output.fileHandleForReading
+        let child = process
+        DispatchQueue.global(qos: .userInitiated).async {
+            var pending = Data()
+            let decoder = JSONDecoder()
+            // A live worker can stay open for hours. Read each available chunk immediately.
+            while case let chunk = outputHandle.availableData, !chunk.isEmpty {
+                var start = chunk.startIndex
+                while let end = chunk[start...].firstIndex(of: 10) {
+                    pending.append(contentsOf: chunk[start..<end])
+                    if let message = try? decoder.decode(HelperMessage.self, from: pending) {
+                        DispatchQueue.main.async { onMessage(message) }
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                    start = chunk.index(after: end)
+                }
+                pending.append(contentsOf: chunk[start...])
+                if pending.count > 4 * 1024 * 1024 {
+                    child.terminate()
+                    break
+                }
+            }
+            child.waitUntilExit()
+            DispatchQueue.main.async { onExit() }
+        }
+        if action == "test" || action == "clip" {
+            let limit = action == "test" ? 30.0 : 240.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self] in
+                guard let self, self.process.isRunning, !self.stopping else { return }
+                self.stop()
+            }
+        }
+    }
+
+    func stop() {
+        guard !stopping else { return }
+        stopping = true
+        try? input.fileHandleForWriting.close()
+        let child = process
+        let grace = action == "watch" ? 15.0 : 1.0
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
+            guard child.isRunning else { return }
+            child.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+            }
+        }
+    }
+
+    private enum WorkerError: LocalizedError {
+        case missingRuntime, inputFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .missingRuntime: return "Camera helper unavailable. Build the app using the setup script."
+            case .inputFailed: return "Could not start the camera helper."
+            }
+        }
+    }
+}

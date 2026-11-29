@@ -1,0 +1,3 @@
+onvif-python==0.4.7
+pytapo==3.4.43
+av>=14,<18

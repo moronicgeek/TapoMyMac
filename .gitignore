@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+.venv/
+.camera-venv/
+__pycache__/
+.DS_Store
+*.app/
+*.mp4
+*.mov
+*.mkv
+*.ts
+.env
+.env.*

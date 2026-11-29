@@ -1,0 +1,212 @@
+import AppKit
+import AVKit
+import SwiftUI
+
+enum LiveQuality: String, CaseIterable, Identifiable {
+    case standard, high
+
+    var id: Self { self }
+    var title: String { self == .high ? "High Quality" : "Standard" }
+}
+
+@MainActor
+final class Playback: ObservableObject {
+    @Published private(set) var status = ""
+    @Published private(set) var frame: NSImage?
+    @Published private(set) var player: AVPlayer?
+    @Published private(set) var liveCamera: Camera?
+    @Published private(set) var liveQuality = LiveQuality.high
+    @Published private(set) var liveResolution = ""
+    private var worker: CameraWorker?
+    private var token: UUID?
+    private var folder: URL?
+    private var switchingQuality = false
+
+    func open(camera: Camera, alert: CameraAlert?, quality: LiveQuality = .high) {
+        stop()
+        liveCamera = alert == nil ? camera : nil
+        liveQuality = quality
+        let id = UUID()
+        token = id
+        status = alert == nil ? "Connecting to live stream…" : "Looking for recording…"
+        do {
+            let credentials = try Keychain.read(camera.id)
+            var fields: [String: Any] = [:]
+            if let alert {
+                let directory = try Self.makeStagingFolder(id)
+                folder = directory
+                fields["output"] = directory.path
+                fields["eventTime"] = alert.time.timeIntervalSince1970
+            } else {
+                fields["quality"] = quality.rawValue
+            }
+            let directory = folder
+            worker = try CameraWorker(
+                action: alert == nil ? "live" : "clip", camera: camera, credentials: credentials, fields: fields
+            ) { [weak self] message in
+                guard let self, self.token == id, !self.switchingQuality else { return }
+                self.receive(message, directory: directory)
+            } onExit: { [weak self] in
+                guard let self, self.token == id else {
+                    if let directory { try? FileManager.default.removeItem(at: directory) }
+                    return
+                }
+                self.worker = nil
+                if self.switchingQuality, let camera = self.liveCamera {
+                    self.open(camera: camera, alert: nil, quality: self.liveQuality)
+                    return
+                }
+                if self.player == nil, !self.status.hasSuffix(".") {
+                    self.status = alert == nil ? "The live stream ended." : "Could not open the recording."
+                }
+            }
+        } catch {
+            if let folder { try? FileManager.default.removeItem(at: folder) }
+            folder = nil
+            status = error.localizedDescription
+        }
+    }
+
+    func selectQuality(_ quality: LiveQuality) {
+        guard let camera = liveCamera, liveQuality != quality else { return }
+        liveQuality = quality
+        if let worker {
+            switchingQuality = true
+            frame = nil
+            liveResolution = ""
+            status = "Switching live quality…"
+            worker.stop()
+        } else {
+            open(camera: camera, alert: nil, quality: quality)
+        }
+    }
+
+    func stop() {
+        token = nil
+        switchingQuality = false
+        worker?.stop()
+        if worker == nil, let folder { try? FileManager.default.removeItem(at: folder) }
+        worker = nil
+        folder = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        frame = nil
+        liveCamera = nil
+        liveResolution = ""
+    }
+
+    private func receive(_ message: HelperMessage, directory: URL?) {
+        switch message.kind {
+        case "status", "error":
+            status = message.message ?? "Video is unavailable."
+        case "format":
+            liveResolution = message.message ?? ""
+        case "frame":
+            if let encoded = message.frame, let data = Data(base64Encoded: encoded),
+               let image = NSImage(data: data) {
+                frame = image
+                status = ""
+            }
+        case "clip":
+            guard let directory, let name = message.message,
+                  name == (name as NSString).lastPathComponent,
+                  name.hasSuffix(".mp4") else { return }
+            let url = directory.appendingPathComponent(name)
+            let video = AVPlayer(url: url)
+            let videoID = token
+            Task { @MainActor [weak self] in
+                guard let self, self.token == videoID else { return }
+                do {
+                    guard try await AVURLAsset(url: url).load(.isPlayable) else {
+                        self.status = "The downloaded recording could not be played."
+                        return
+                    }
+                    guard self.token == videoID else { return }
+                    self.player = video
+                    self.status = ""
+                    video.play()
+                } catch {
+                    if self.token == videoID { self.status = "The downloaded recording could not be played." }
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    static func cleanStaleClips() {
+        guard let root = try? cacheRoot(),
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.contentModificationDateKey]
+              ) else { return }
+        let yesterday = Date().addingTimeInterval(-86_400)
+        for file in files {
+            guard UUID(uuidString: file.lastPathComponent) != nil,
+                  let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                  modified < yesterday else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    private static func makeStagingFolder(_ id: UUID) throws -> URL {
+        let directory = try cacheRoot().appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        return directory
+    }
+
+    private static func cacheRoot() throws -> URL {
+        let caches = try FileManager.default.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        let root = caches.appendingPathComponent("com.tapomymac.app/Clips", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        return root
+    }
+}
+
+struct PlaybackWindow: View {
+    @ObservedObject var playback: Playback
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if playback.liveCamera != nil {
+                HStack {
+                    Text(playback.liveResolution).foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Quality", selection: Binding(
+                        get: { playback.liveQuality }, set: { playback.selectQuality($0) }
+                    )) {
+                        ForEach(LiveQuality.allCases) { quality in
+                            Text(quality.title).tag(quality)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            ZStack {
+                Color.black
+                if let player = playback.player {
+                    VideoPlayer(player: player)
+                } else if let frame = playback.frame {
+                    Image(nsImage: frame).resizable().scaledToFit()
+                }
+                if !playback.status.isEmpty {
+                    Text(playback.status)
+                        .foregroundStyle(.white)
+                        .padding(10)
+                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 7))
+                }
+            }
+        }
+        .frame(minWidth: 560, minHeight: 340)
+        .onDisappear { playback.stop() }
+    }
+}

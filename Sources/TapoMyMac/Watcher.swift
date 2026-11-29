@@ -1,0 +1,246 @@
+import AppKit
+import UserNotifications
+
+@MainActor
+final class Watcher: ObservableObject {
+    @Published private(set) var cameras: [Camera] = []
+    @Published private(set) var states: [UUID: CameraState] = [:]
+    @Published private(set) var history: [CameraAlert] = []
+    @Published var globalMute = false { didSet { defaults.set(globalMute, forKey: "globalMute") } }
+    @Published var motionAlerts = true { didSet { defaults.set(motionAlerts, forKey: "motionAlerts") } }
+    @Published var personAlerts = true { didSet { defaults.set(personAlerts, forKey: "personAlerts") } }
+
+    private let defaults = UserDefaults.standard
+    private let notifications = UNUserNotificationCenter.current()
+    private var workers: [UUID: CameraWorker] = [:]
+    private var workerTokens: [UUID: UUID] = [:]
+    private var refreshing = Set<UUID>()
+    private var notificationIDs: [UUID: CameraAlert] = [:]
+    private var observers: [NSObjectProtocol] = []
+    private var rolloverTimer: Timer?
+    private var sleeping = false
+    private var quitting = false
+    var onStatusChange: (() -> Void)?
+    var onStopped: (() -> Void)?
+
+    init() {
+        cameras = read([Camera].self, key: "cameras") ?? []
+        history = read([CameraAlert].self, key: "history") ?? []
+        globalMute = defaults.bool(forKey: "globalMute")
+        motionAlerts = defaults.object(forKey: "motionAlerts") as? Bool ?? true
+        personAlerts = defaults.object(forKey: "personAlerts") as? Bool ?? true
+        pruneHistory()
+    }
+
+    func start() {
+        let center = NSWorkspace.shared.notificationCenter
+        observers = [
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.sleep() }
+            },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.wake() }
+            },
+        ]
+        rolloverTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pruneHistory() }
+        }
+        cameras.forEach { connect($0.id) }
+    }
+
+    func requestNotificationPermission() {
+        notifications.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func save(_ camera: Camera, credentials: Credentials) throws {
+        try Keychain.save(credentials, for: camera.id)
+        if let index = cameras.firstIndex(where: { $0.id == camera.id }) {
+            var updated = camera
+            updated.muted = cameras[index].muted
+            cameras[index] = updated
+        } else {
+            cameras.append(camera)
+        }
+        persist(cameras, key: "cameras")
+        setState(CameraState(status: sleeping ? "Mac asleep" : "Connecting…"), camera.id)
+        if let worker = workers[camera.id] {
+            refreshing.insert(camera.id)
+            worker.stop()
+        } else {
+            connect(camera.id)
+        }
+        requestNotificationPermission()
+    }
+
+    func remove(_ id: UUID) throws {
+        try Keychain.remove(id)
+        cameras.removeAll { $0.id == id }
+        persist(cameras, key: "cameras")
+        workers[id]?.stop()
+        refreshing.remove(id)
+        states[id] = nil
+        onStatusChange?()
+    }
+
+    func toggleMute(_ id: UUID) {
+        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
+        cameras[index].muted.toggle()
+        persist(cameras, key: "cameras")
+    }
+
+    func alert(for id: UUID) -> CameraAlert? {
+        pruneHistory()
+        return notificationIDs[id] ?? history.first { $0.id == id }
+    }
+
+    func pruneHistory() {
+        let today = Date()
+        let todaysAlerts = history.filter { Calendar.current.isDate($0.time, inSameDayAs: today) }
+        if todaysAlerts.count != history.count {
+            history = todaysAlerts
+            persist(history, key: "history")
+        }
+        notificationIDs = notificationIDs.filter { Calendar.current.isDate($0.value.time, inSameDayAs: today) }
+    }
+
+    func stopAll() -> Bool {
+        quitting = true
+        rolloverTimer?.invalidate()
+        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        workers.values.forEach { $0.stop() }
+        return workers.isEmpty
+    }
+
+    private func connect(_ id: UUID) {
+        guard !sleeping, !quitting, workers[id] == nil,
+              let camera = cameras.first(where: { $0.id == id }) else { return }
+        let token = UUID()
+        workerTokens[id] = token
+        var state = states[id] ?? CameraState()
+        state.status = "Connecting…"
+        state.active = []
+        setState(state, id)
+        do {
+            let credentials = try Keychain.read(id)
+            workers[id] = try CameraWorker(action: "watch", camera: camera, credentials: credentials) { [weak self] message in
+                guard let self, self.workerTokens[id] == token,
+                      !self.sleeping, !self.quitting, !self.refreshing.contains(id) else { return }
+                self.handle(message, cameraID: id)
+            } onExit: { [weak self] in
+                self?.workerExited(id, token: token)
+            }
+        } catch {
+            workerTokens[id] = nil
+            states[id]?.status = error.localizedDescription
+            onStatusChange?()
+        }
+    }
+
+    private func workerExited(_ id: UUID, token: UUID) {
+        guard workerTokens[id] == token else { return }
+        workerTokens[id] = nil
+        workers[id] = nil
+        if quitting {
+            if workers.isEmpty { onStopped?() }
+            return
+        }
+        guard cameras.contains(where: { $0.id == id }) else { return }
+        if refreshing.remove(id) != nil {
+            connect(id)
+        } else if !sleeping, states[id]?.status != "Camera helper dependencies are missing. Run the setup script." {
+            states[id]?.status = "Reconnecting…"
+            states[id]?.active = []
+            onStatusChange?()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.connect(id)
+            }
+        }
+    }
+
+    private func sleep() {
+        sleeping = true
+        for camera in cameras {
+            states[camera.id]?.status = "Mac asleep"
+            states[camera.id]?.active = []
+            workers[camera.id]?.stop()
+        }
+        onStatusChange?()
+    }
+
+    private func wake() {
+        sleeping = false
+        pruneHistory()
+        for camera in cameras {
+            if workers[camera.id] != nil {
+                refreshing.insert(camera.id)
+            } else {
+                connect(camera.id)
+            }
+        }
+    }
+
+    private func handle(_ message: HelperMessage, cameraID: UUID) {
+        guard let camera = cameras.first(where: { $0.id == cameraID }) else { return }
+        var state = states[cameraID] ?? CameraState()
+        if message.kind == "status" || message.kind == "error" {
+            state.status = message.message ?? "Camera unavailable"
+            if state.status != "Connected" { state.active = [] }
+            setState(state, cameraID)
+            return
+        }
+
+        guard message.kind == "event", let detection = message.detection, let active = message.active else { return }
+        if state.record(detection, active: active) {
+            let raw = message.timestamp ?? Date().timeIntervalSince1970
+            let normalized = raw + (message.timestamp == nil ? 0 : message.clockOffset ?? 0)
+            let alert = CameraAlert(
+                cameraID: cameraID, cameraName: camera.name, detection: detection,
+                time: Date(timeIntervalSince1970: normalized),
+                cameraTime: Date(timeIntervalSince1970: raw)
+            )
+            state.alerts[detection] = alert
+            let enabled = detection == .motion ? motionAlerts : personAlerts
+            if enabled && !globalMute && !camera.muted { post(alert) }
+        }
+        setState(state, cameraID)
+    }
+
+    private func post(_ alert: CameraAlert) {
+        let content = UNMutableNotificationContent()
+        content.title = alert.cameraName
+        content.body = alert.detection.title
+        content.sound = .default
+        var userInfo: [String: Any] = ["alertID": alert.id.uuidString]
+        userInfo["alert"] = try? JSONEncoder().encode(alert)
+        content.userInfo = userInfo
+        notificationIDs[alert.id] = alert
+        let request = UNNotificationRequest(identifier: alert.id.uuidString, content: content, trigger: nil)
+        notifications.add(request) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                if error == nil, Calendar.current.isDateInToday(alert.time) {
+                    self.pruneHistory()
+                    self.history.insert(alert, at: 0)
+                    self.history.sort { $0.time > $1.time }
+                    self.persist(self.history, key: "history")
+                } else if error != nil {
+                    self.notificationIDs[alert.id] = nil
+                }
+            }
+        }
+    }
+
+    private func setState(_ state: CameraState, _ id: UUID) {
+        states[id] = state
+        onStatusChange?()
+    }
+
+    private func read<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+
+    private func persist<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    }
+}
