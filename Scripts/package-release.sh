@@ -11,8 +11,9 @@ app="$tmp/Tapo My Mac.app"
 plist="$app/Contents/Info.plist"
 runtime="$app/Contents/Resources/CameraRuntime"
 executables="$app/Contents/MacOS"
-python_version=3.13.18
-python_minor="${python_version%.*}"
+frameworks="$app/Contents/Frameworks"
+third_party="$app/Contents/Resources/ThirdParty"
+python_minor=3.13
 version="${TAPO_RELEASE_VERSION:-$(plutil -extract CFBundleShortVersionString raw Support/Info.plist)}"
 build_number="${TAPO_BUILD_NUMBER:-$(plutil -extract CFBundleVersion raw Support/Info.plist)}"
 signing_identity="${TAPO_SIGN_IDENTITY:--}"
@@ -27,22 +28,36 @@ if [[ "$signing_identity" == - && -n "$notary_profile" ]]; then
     exit 1
 fi
 
-export UV_PYTHON_INSTALL_DIR="$tmp/python"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$PWD/.build/uv-cache}"
-uv python install --no-bin "$python_version"
-python="$(uv python find --managed-python "$python_version")"
-source_runtime="$(cd "$(dirname "$python")/.." && pwd -P)"
+source_runtime="$tmp/python"
+Scripts/prepare-release-python.sh "$source_runtime" "$third_party/Python"
+python="$source_runtime/bin/python3"
+site_packages="lib/python$python_minor/site-packages"
+Scripts/build-ffmpeg.sh "$executables" "$third_party/FFmpeg" "$tmp/ffmpeg"
+Scripts/build-pyav.sh "$python" "$tmp/ffmpeg" "$tmp/wheels" "$third_party/PyAV"
 uv pip install --python "$python" --only-binary :all: \
-    --target "$source_runtime/lib/python$python_minor/site-packages" -r Support/requirements.txt 'av==17.1.0'
+    --target "$source_runtime/$site_packages" -r Support/requirements.txt "$tmp/wheels/"av-*.whl
 
-TAPO_APP_BUNDLE="$app" TAPO_BUILD_CONFIGURATION=release Scripts/build-app.sh "$python"
-Scripts/build-ffmpeg.sh "$executables" "$app/Contents/Resources/FFmpeg"
-cp Scripts/build-ffmpeg.sh "$app/Contents/Resources/FFmpeg/"
+cp Support/ThirdPartyRuntime.md "$third_party/"
+cp Scripts/build-ffmpeg.sh "$third_party/FFmpeg/"
+cp Scripts/build-pyav.sh "$third_party/PyAV/"
+cp Scripts/prepare-release-python.sh "$third_party/Python/"
+mkdir -p "$frameworks"
+cp -P "$tmp/ffmpeg/lib/"*.dylib "$frameworks/"
 /usr/bin/ditto "$source_runtime" "$runtime"
 # Keep only the interpreter entry points. Other command scripts can contain build-time shebangs.
 find "$runtime/bin" -type f ! -name "python$python_minor" -delete
 find "$runtime/bin" -type l ! -name python3 -delete
-rm -rf "$runtime/lib/python$python_minor/site-packages/bin"
+rm -rf "${runtime:?}/${site_packages:?}/bin"
+install_name_tool -add_rpath '@executable_path/../../../Frameworks' "$runtime/bin/python$python_minor"
+codesign --force --sign - "$runtime/bin/python$python_minor"
+for tool in ffmpeg ffprobe; do
+    install_name_tool -add_rpath '@executable_path/../Frameworks' "$executables/$tool"
+done
+TAPO_APP_BUNDLE="$app" TAPO_BUILD_CONFIGURATION=release Scripts/build-app.sh "$runtime/bin/python3"
+env -i PATH=/usr/bin:/bin "$runtime/bin/python3" -IB Tests/CameraBridge/check_packaged_codecs.py "$app"
+"$runtime/bin/python3" -IB Scripts/inventory-released-python.py \
+    "$runtime/$site_packages" "$third_party/Python-Packages.tsv"
 /usr/libexec/PlistBuddy -c 'Delete :CameraPython' "$plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -replace CFBundleVersion -string "$build_number" "$plist"
@@ -61,7 +76,7 @@ while IFS= read -r -d '' code; do
     case "$code" in
         "$runtime/bin/python$python_minor"|*.dylib|*.so) codesign "${sign_args[@]}" "$code" ;;
     esac
-done < <(find "$runtime" -type f -print0)
+done < <(find "$runtime" "$frameworks" -type f -print0)
 codesign "${sign_args[@]}" "$executables/ffmpeg"
 codesign "${sign_args[@]}" "$executables/ffprobe"
 codesign "${sign_args[@]}" "$app"
@@ -104,8 +119,10 @@ import av, kasa, onvif, pytapo
 assert callable(runpy.run_path(sys.argv[1])["main"])
 PY
 env -i PATH=/usr/bin:/bin "$installed_python" -B -m unittest discover -s Tests/CameraBridge
+env -i PATH=/usr/bin:/bin "$installed_python" -IB Tests/CameraBridge/check_packaged_codecs.py "$installed_app"
 env -i PATH="$installed_executables:/usr/bin:/bin" "$installed_python" -IB \
     Tests/CameraBridge/check_packaged_playback.py "$installed_executables"
+env -i PATH=/usr/bin:/bin "$installed_python" -B Tests/CameraBridge/check_packaged_rtsp.py
 if [[ -n "$notary_profile" ]]; then
     xcrun stapler validate "$installed_app"
     syspolicy_check distribution "$installed_app"

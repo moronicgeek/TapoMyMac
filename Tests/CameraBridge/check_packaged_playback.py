@@ -1,6 +1,8 @@
 """Exercise PyTapo's FFmpeg commands against a generated recording."""
 
 import asyncio
+import base64
+import gzip
 import json
 from pathlib import Path
 import shutil
@@ -8,29 +10,16 @@ import subprocess
 import sys
 import tempfile
 
-import av
 from pytapo.media_stream.convert import Convert
 from rtp import PayloadType
 
 
 async def verify_playback(folder):
-    transport_stream = folder / "video.ts"
-    with av.open(str(transport_stream), "w", format="mpegts") as video:
-        stream = video.add_stream("libx264", rate=8)
-        stream.width = 64
-        stream.height = 48
-        stream.pix_fmt = "yuv420p"
-        for _ in range(16):
-            frame = av.VideoFrame(64, 48, "yuv420p")
-            for plane in frame.planes:
-                plane.update(bytes([128]) * plane.buffer_size)
-            video.mux(stream.encode(frame))
-        video.mux(stream.encode())
-
+    recording = synthetic_video()
     for payload, rate, silence in ((PayloadType.PCMA, 8000, 0xD5), (PayloadType.PCMU, 16000, 0xFF)):
         clip = folder / "recording.mp4"
         converter = Convert()
-        converter.write(transport_stream.read_bytes(), bytes([silence]) * rate * 2, payload, rate)
+        converter.write(recording, bytes([silence]) * rate * 2, payload, rate)
         duration = await converter.getLengthAsync(exact=True)
         assert duration and 1.5 <= duration <= 2.5, f"Unexpected recording duration: {duration}"
         await converter.save(str(clip), duration)
@@ -40,6 +29,12 @@ async def verify_playback(folder):
         )
         codecs = {(entry["codec_type"], entry["codec_name"]) for entry in json.loads(probe.stdout)["streams"]}
         assert codecs == {("video", "h264"), ("audio", "aac")}, f"Unexpected codecs: {codecs}"
+
+
+def synthetic_video():
+    # Sixteen uniform 64x48 YUV420P frames at 8 fps, encoded as H.264 MPEG-TS.
+    fixture = Path(__file__).with_name("synthetic-h264.ts.gz.b64")
+    return gzip.decompress(base64.b64decode(fixture.read_text()))
 
 
 if __name__ == "__main__":

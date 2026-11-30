@@ -31,7 +31,31 @@ To start watching automatically when you sign in, turn on **Launch at Login** in
 
 ## Package a release
 
-Pull requests and manual runs of the **macOS release** workflow build and test ad-hoc archives for both Mac architectures without uploading them. To create a draft GitHub release with Apple-notarized archives, push a `vX.Y.Z` tag after configuring these GitHub Actions repository secrets. The workflow signs and notarizes on GitHub-hosted runners.
+### Sign and notarize locally
+
+Install Xcode, [uv](https://docs.astral.sh/uv/), and `pkg-config` (provided by `pkgconf`) on the build Mac. Use the existing Developer ID Application identity shown by `security find-identity -v -p codesigning`.
+
+Create a local Apple notary profile in Terminal. Use the Apple Developer account and team associated with the signing certificate. To use an Apple Account, press Return at the API key path prompt, then enter an [app-specific password](https://support.apple.com/en-us/102654) at the secure password prompt. You can also provide the path to an existing App Store Connect API key. Apple validates the credentials and stores them in Keychain. [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+
+```sh
+xcrun notarytool store-credentials tapo-release
+```
+
+Build with the identity and Keychain profile. The script submits the signed app to Apple, staples the ticket, and checks the packaged app with Gatekeeper.
+
+```sh
+TAPO_SIGN_IDENTITY='<Developer ID Application identity>' \
+TAPO_NOTARY_PROFILE=tapo-release \
+Scripts/package-release.sh
+```
+
+The script writes a ZIP and SHA-256 checksum to `.build/release` for the architecture of the build Mac. Running `Scripts/package-release.sh` on its own creates an `-adhoc` test archive. Setting only the signing identity creates a `-signed-unnotarized` archive.
+
+### Sign and notarize in GitHub Actions
+
+Pull requests and manual runs of the **macOS release** workflow build and test ad-hoc archives for both Mac architectures without uploading them. To create a draft GitHub release with Apple-notarized archives, push a `vX.Y.Z` tag after configuring these GitHub Actions repository secrets and completing the redistribution review below.
+
+Export the **Developer ID Application** identity from Keychain Access as a password-protected PKCS#12 file. Use an [App Store Connect team API key](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api) for notarization. Add the values under **Settings → Secrets and variables → Actions** in the repository. Keep the credential files outside the checkout. [GitHub's signing setup](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
 
 | Secret | Value |
 | --- | --- |
@@ -41,19 +65,11 @@ Pull requests and manual runs of the **macOS release** workflow build and test a
 | `APPLE_API_KEY_P8` | Contents of the corresponding App Store Connect API `.p8` file |
 | `APPLE_API_ISSUER` | App Store Connect issuer ID |
 
-To package on a Mac with Xcode and [uv](https://docs.astral.sh/uv/), run `Scripts/package-release.sh`. To reuse an existing local Developer ID Application identity and a [notarytool Keychain profile](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow), run:
+### Third-party redistribution
 
-```sh
-TAPO_SIGN_IDENTITY='<Developer ID Application identity>' \
-TAPO_NOTARY_PROFILE='<notarytool Keychain profile>' \
-Scripts/package-release.sh
-```
+The release builds its SD-card tools and shared libraries from [FFmpeg 8.1.3 source](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz) with GPL and nonfree options disabled. It builds PyAV from source against those same libraries. Exact source archives, build configuration, license notices, and the Python package inventory are bundled in `Contents/Resources/ThirdParty`. [FFmpeg's redistribution checklist](https://ffmpeg.org/legal.html).
 
-The script writes a ZIP and SHA-256 checksum to `.build/release` for the architecture of the build Mac. A local run without a signing identity creates an `-adhoc` test archive. A signed run without a notary profile creates a `-signed-unnotarized` archive. Draft releases require notarization for both architectures.
-
-The release's SD-card tools are built from the [official FFmpeg 8.1.3 source](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz) with GPL and nonfree options disabled. The app includes that exact archive, configuration, and license notices in `Contents/Resources/FFmpeg`. See [FFmpeg's redistribution checklist](https://ffmpeg.org/legal.html).
-
-Before creating a release tag, review the bundled codec linkage and make the notices and exact corresponding source for the distributed libraries available. The separately bundled PyAV 17.1.0 wheel carries FFmpeg libraries, including x264 and x265, through its [8.1.1-2 build recipe](https://github.com/PyAV-Org/pyav-ffmpeg/tree/8.1.1-2). The source included for the SD-card tools covers FFmpeg 8.1.3; PyAV's libraries require their own review and corresponding source. Once that work is complete, set the GitHub Actions repository variable `TAPO_RELEASE_DISTRIBUTION_READY` to `true` to enable release uploads.
+Before creating a release tag, complete the [third-party redistribution review](Support/ThirdPartyRuntime.md), including python-kasa and the native code in the other Python packages. Once the review and any required source distribution are complete, set the GitHub Actions repository variable `TAPO_RELEASE_DISTRIBUTION_READY` to `true` to enable release uploads.
 
 ## Camera setup
 
