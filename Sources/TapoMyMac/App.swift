@@ -182,6 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             message.runModal()
             return
         }
+        if camera.kind == .onvif {
+            showLive(camera)
+            return
+        }
         showVideo("\(alert.cameraName) — \(alert.detection.title)")
         playback.open(camera: camera, alert: alert)
     }

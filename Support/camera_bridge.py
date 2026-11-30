@@ -11,13 +11,17 @@ import re
 import sys
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 OUTPUT = sys.stdout
 STOP = threading.Event()
 TOPICS = {
     "RuleEngine/CellMotionDetector/Motion": ("motion", "IsMotion"),
     "RuleEngine/PeopleDetector/People": ("person", "IsPeople"),
+    "RuleEngine/CellMotionDetector/People": ("person", "IsPeople"),
+    "VideoSource/MotionAlarm": ("motion", "State"),
+    "RuleEngine/MotionRegionDetector/Motion": ("motion", "State"),
+    "RuleEngine/MyRuleDetector/PeopleDetect": ("person", "State"),
 }
 
 
@@ -51,30 +55,51 @@ def lease_deadline(reply):
     return time.monotonic() + max(1, remaining - 15)
 
 
-def emit_events(reply, parser):
+def event_identity(topic, message):
+    # Source and Key are separate lists in an ONVIF property message.
+    identifiers = []
+    for section in ("Source", "Key"):
+        items = message.findall(f".//{{*}}{section}/{{*}}SimpleItem")
+        identifiers.append(tuple(sorted((item.get("Name", ""), item.get("Value", "")) for item in items)))
+    return (topic, *identifiers)
+
+
+def emit_events(reply, parser, active_sources):
     notices = getattr(reply, "NotificationMessage", None) or []
     topics = parser.get_extracted_texts("topic", len(notices))
     camera_now = timestamp(getattr(reply, "CurrentTime", None))
     offset = time.time() - camera_now if camera_now is not None else 0
     for topic, notice in zip(topics, notices):
-        topic = (topic or "").strip()
-        event = TOPICS.get(topic.rsplit(":", 1)[-1])
+        topic = "/".join(segment.strip().split(":", 1)[-1] for segment in (topic or "").split("/"))
+        event = TOPICS.get(topic)
+        if event is None and re.fullmatch(r"RuleEngine/VMD3/vmd3_video_[1-9][0-9]*", topic):
+            event = ("motion", "active")
         if event is None:
             continue
         kind, field = event
         for message in getattr(notice.Message, "_value_1", None) or []:
-            for item in message.findall(".//{*}Data/{*}SimpleItem"):
-                if item.get("Name") != field:
-                    continue
-                value = (item.get("Value") or "").lower()
-                if value in {"true", "false", "1", "0"}:
-                    send(
-                        "event",
-                        detection=kind,
-                        active=value in {"true", "1"},
-                        timestamp=timestamp(message.get("UtcTime")),
-                        clockOffset=offset,
-                    )
+            value = next((
+                item.get("Value", "").strip().lower()
+                for item in message.findall(".//{*}Data/{*}SimpleItem")
+                if item.get("Name") == field
+            ), "")
+            if message.get("PropertyOperation") == "Deleted":
+                value = "false"
+            if value not in {"true", "false", "1", "0"}:
+                continue
+            identity = event_identity(topic, message)
+            sources = active_sources.setdefault(kind, set())
+            if value in {"true", "1"}:
+                sources.add(identity)
+            else:
+                sources.discard(identity)
+            send(
+                "event",
+                detection=kind,
+                active=bool(sources),
+                timestamp=timestamp(message.get("UtcTime")),
+                clockOffset=offset,
+            )
 
 
 def authorization_failed(error):
@@ -170,6 +195,7 @@ def watch(request, test=False):
                 reference = events.CreatePullPointSubscription()
             manager, pullpoint = subscription_clients(camera, reference, request["host"], request["port"])
             deadline = lease_deadline(reference)
+            active_sources = {}
             while not STOP.is_set():
                 if explicit_lease and time.monotonic() >= deadline:
                     try:
@@ -188,7 +214,7 @@ def watch(request, test=False):
                     backoff = 1
                 if test or STOP.is_set():
                     return
-                emit_events(reply, parser)
+                emit_events(reply, parser, active_sources)
                 STOP.wait(max(0, 0.25 - (time.monotonic() - before)))
         except Exception as error:
             if STOP.is_set():
@@ -201,7 +227,7 @@ def watch(request, test=False):
                 explicit_lease = False
                 continue
             if authorization_failed(error):
-                message = "Camera login failed. Check the Tapo Camera Account username and password."
+                message = "Camera login failed. Check the ONVIF account username and password."
             elif local_network_failed(error):
                 message = "Camera network access failed. Check Local Network permission and your Wi-Fi connection."
             else:
@@ -308,6 +334,51 @@ def download_clip(request):
         send("clip", message=clips[0].name)
 
 
+def onvif_stream_uri(request, high_quality):
+    from onvif import CacheMode, ONVIFClient, ONVIFOperationException
+
+    camera = ONVIFClient(request["host"], request["port"], request["username"],
+                         request["password"], timeout=8, cache=CacheMode.MEM)
+    for media2 in (False, True):
+        try:
+            if media2:
+                service = camera.media2()
+                profiles = service.GetProfiles(Type=["VideoSource", "VideoEncoder"])
+            else:
+                service = camera.media()
+                profiles = service.GetProfiles()
+            video = []
+            for profile in profiles or []:
+                if media2:
+                    config = getattr(profile, "Configurations", None)
+                    encoder = getattr(config, "VideoEncoder", None)
+                    source = getattr(config, "VideoSource", None)
+                else:
+                    encoder = getattr(profile, "VideoEncoderConfiguration", None)
+                    source = getattr(profile, "VideoSourceConfiguration", None)
+                resolution = getattr(encoder, "Resolution", None)
+                if getattr(profile, "token", None) and resolution:
+                    video.append((resolution.Width * resolution.Height,
+                                  getattr(source, "SourceToken", None), profile.token))
+            if not video:
+                continue
+            # Keep quality changes on the same video source on multi-channel devices.
+            first_source = video[0][1]
+            candidates = [item for item in video if item[1] == first_source]
+            select = max if high_quality else min
+            token = select(candidates, key=lambda item: item[0])[2]
+            if media2:
+                return service.GetStreamUri(Protocol="RTSP", ProfileToken=token)
+            return service.GetStreamUri(
+                StreamSetup={"Stream": "RTP-Unicast", "Transport": {"Protocol": "RTSP"}},
+                ProfileToken=token,
+            ).Uri
+        except ONVIFOperationException as error:
+            if media2 or authorization_failed(error) or local_network_failed(error):
+                raise
+    raise ValueError("No ONVIF video profiles")
+
+
 def live_view(request):
     import av
     user = quote(request["username"], safe="")
@@ -316,8 +387,18 @@ def live_view(request):
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     high_quality = request.get("quality", "high") == "high"
-    stream_name = "stream1" if high_quality else "stream2"
-    url = f"rtsp://{user}:{password}@{host}:554/{stream_name}"
+    if request.get("cameraKind") == "onvif":
+        uri = urlsplit(onvif_stream_uri(request, high_quality))
+        if uri.scheme not in {"rtsp", "rtsps"} or not uri.hostname:
+            raise ValueError("Invalid ONVIF stream address")
+        # Use the configured host even if the camera advertises another hostname.
+        authority = f"{user}:{password}@{host}"
+        if uri.port is not None:
+            authority += f":{uri.port}"
+        url = urlunsplit((uri.scheme, authority, uri.path, uri.query, ""))
+    else:
+        stream_name = "stream1" if high_quality else "stream2"
+        url = f"rtsp://{user}:{password}@{host}:554/{stream_name}"
     with av.open(url, options={"rtsp_transport": "tcp"}, timeout=(6, 8)) as input_stream:
         stream = input_stream.streams.video[0]
         encoder = None
@@ -345,6 +426,7 @@ def live_view(request):
 
 async def discover_cameras():
     from kasa import Discover
+    from onvif import ONVIFDiscovery
 
     cameras = {}
 
@@ -362,9 +444,36 @@ async def discover_cameras():
         model = re.sub(r"[^A-Za-z0-9 ()_.-]", "", str(data.get("device_model") or ""))[:40].strip()
         name = f"Tapo {model}" if model and not model.lower().startswith("tapo") else model
         cameras[address] = name or "Tapo Camera"
-        send("camera", host=str(address), port=2020, name=cameras[address])
+        send("camera", host=str(address), port=2020, name=cameras[address], cameraKind="tapo")
 
-    await Discover.discover(discovery_timeout=5, on_discovered_raw=found)
+    tapo, onvif = await asyncio.gather(
+        Discover.discover(discovery_timeout=5, on_discovered_raw=found),
+        asyncio.to_thread(ONVIFDiscovery(timeout=4).discover),
+        return_exceptions=True,
+    )
+    for device in onvif if isinstance(onvif, list) else []:
+        if STOP.is_set():
+            return
+        try:
+            address = IPv4Address(device["host"])
+            port = int(device["port"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if device.get("use_https") or not 1 <= port <= 65535 or (address in cameras and port == 2020):
+            continue
+        endpoint = (address, port)
+        if endpoint in cameras:
+            continue
+        scopes = device.get("scopes", [])
+        scopes_and_types = " ".join(scopes + device.get("types", []) + device.get("services", [])).lower()
+        if not any(item in scopes_and_types for item in ("networkvideotransmitter", "/type/video_encoder", "media")):
+            continue
+        name = next((unquote(scope.split("/name/", 1)[1]) for scope in scopes if "/name/" in scope), "")
+        name = "".join(character for character in name if character.isprintable())[:60].strip()
+        cameras[endpoint] = name or "ONVIF Camera"
+        send("camera", host=str(address), port=port, name=cameras[endpoint], cameraKind="onvif")
+    if isinstance(tapo, Exception) and isinstance(onvif, Exception):
+        raise tapo
     if not STOP.is_set():
         send("discoveryComplete")
 

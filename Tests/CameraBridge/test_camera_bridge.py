@@ -17,6 +17,71 @@ from Support import camera_bridge as bridge
 
 
 class CameraBridgeTests(unittest.TestCase):
+    def test_onvif_quality_uses_the_camera_profiles_for_the_same_source(self):
+        def profile(token, width, height, source):
+            return SimpleNamespace(
+                token=token,
+                VideoSourceConfiguration=SimpleNamespace(SourceToken=source),
+                VideoEncoderConfiguration=SimpleNamespace(Resolution=SimpleNamespace(Width=width, Height=height)),
+            )
+
+        camera = Mock()
+        service = camera.media.return_value
+        service.GetProfiles.return_value = [
+            profile("standard", 640, 360, "first"),
+            profile("other-channel", 3840, 2160, "second"),
+            profile("high", 1920, 1080, "first"),
+        ]
+        service.GetStreamUri.return_value = SimpleNamespace(Uri="rtsp://camera/Streaming/Channels/101")
+        request = {"host": "127.0.0.1", "port": 80, "username": "fixture", "password": "fixture"}
+        with patch("onvif.ONVIFClient", return_value=camera):
+            for high, token in [(True, "high"), (False, "standard")]:
+                self.assertEqual(bridge.onvif_stream_uri(request, high), service.GetStreamUri.return_value.Uri)
+                self.assertEqual(service.GetStreamUri.call_args.kwargs["ProfileToken"], token)
+        camera.media2.assert_not_called()
+
+    def test_onvif_media2_fallback_and_rtsp_endpoint(self):
+        camera = Mock()
+        camera.media.return_value.GetProfiles.return_value = []
+        media2 = camera.media2.return_value
+        media2.GetProfiles.return_value = [
+            SimpleNamespace(token="video", Configurations=SimpleNamespace(
+                VideoSource=SimpleNamespace(SourceToken="source"),
+                VideoEncoder=SimpleNamespace(Resolution=SimpleNamespace(Width=1280, Height=720)),
+            )),
+        ]
+        media2.GetStreamUri.return_value = "rtsp://advertised:8554/live?channel=1"
+        request = {
+            "host": "127.0.0.1", "port": 80, "username": "a@b", "password": "x:y", "cameraKind": "onvif",
+        }
+        stream = SimpleNamespace(streams=SimpleNamespace(video=[None]), decode=lambda _: iter(()))
+        with patch("onvif.ONVIFClient", return_value=camera), \
+             patch("av.open", return_value=nullcontext(stream)) as playback:
+            bridge.live_view(request)
+        media2.GetStreamUri.assert_called_once_with(Protocol="RTSP", ProfileToken="video")
+        self.assertEqual(playback.call_args.args[0], "rtsp://a%40b:x%3Ay@127.0.0.1:8554/live?channel=1")
+
+    def test_network_discovery_merges_tapo_and_onvif_results(self):
+        async def tapo_scan(*, discovery_timeout, on_discovered_raw):
+            on_discovered_raw({"meta": {"ip": "192.0.2.1"}, "discovery_response": {
+                "result": {"device_type": "SMART.IPCAMERA", "device_model": "C320WS"}
+            }})
+
+        detections = [
+            {"host": "192.0.2.1", "port": 2020, "types": ["dn:NetworkVideoTransmitter"]},
+            {"host": "192.0.2.2", "port": 80, "types": ["dn:NetworkVideoTransmitter"],
+             "scopes": ["onvif://www.onvif.org/name/Test%20Camera"]},
+            {"host": "192.0.2.3", "port": 80, "types": ["Device"]},
+        ]
+        with patch("kasa.Discover.discover", side_effect=tapo_scan), \
+             patch("onvif.ONVIFDiscovery.discover", return_value=detections), patch.object(bridge, "send") as send:
+            asyncio.run(bridge.discover_cameras())
+        self.assertEqual(send.call_args_list, [
+            call("camera", host="192.0.2.1", port=2020, name="Tapo C320WS", cameraKind="tapo"),
+            call("camera", host="192.0.2.2", port=80, name="Test Camera", cameraKind="onvif"),
+            call("discoveryComplete"),
+        ])
+
     def test_live_quality_selects_the_stream_and_preserves_high_resolution(self):
         import av
 
@@ -98,10 +163,69 @@ class CameraBridgeTests(unittest.TestCase):
         ])
         parser = SimpleNamespace(get_extracted_texts=lambda *_: ["tns1:RuleEngine/PeopleDetector/People"])
         with patch.object(bridge, "send") as send:
-            bridge.emit_events(reply, parser)
+            bridge.emit_events(reply, parser, {})
         send.assert_called_once_with(
             "event", detection="person", active=True, timestamp=1795982400, clockOffset=0
         )
+
+    def test_recognizes_additional_topic_and_field_pairs(self):
+        for topic, field, detection in [
+            ("tns1:RuleEngine/CellMotionDetector/Motion", "IsMotion", "motion"),
+            ("tns1:RuleEngine/CellMotionDetector/People", "IsPeople", "person"),
+            ("tns1:VideoSource/MotionAlarm", "State", "motion"),
+            ("tns1:RuleEngine/MotionRegionDetector/Motion", "State", "motion"),
+            ("tns1:RuleEngine/tnsaxis:VMD3/vmd3_video_2", "active", "motion"),
+            ("tns1:RuleEngine/MyRuleDetector/PeopleDetect", "State", "person"),
+        ]:
+            with self.subTest(topic=topic), patch.object(bridge, "send") as send:
+                state = {}
+                for value in (" 1 ", "true", "0", "FALSE"):
+                    self.emit_detection(state, topic, field, value)
+                self.assertEqual(
+                    [(msg.kwargs["detection"], msg.kwargs["active"]) for msg in send.call_args_list],
+                    [(detection, True), (detection, True), (detection, False), (detection, False)],
+                )
+
+    def test_clearing_one_rule_keeps_other_rules_and_topics_active(self):
+        region = "tns1:RuleEngine/MotionRegionDetector/Motion"
+        alarm = "tns1:VideoSource/MotionAlarm"
+        state = {}
+        with patch.object(bridge, "send") as send:
+            self.emit_detection(state, region, "State", "true", key="first")
+            self.emit_detection(state, region, "State", "true", key="second")
+            self.emit_detection(state, region, "State", "true", source_token="other", key="first")
+            self.emit_detection(state, region, "State", "false", source_token="other", key="first")
+            self.emit_detection(state, region, "State", None, key="first", operation="Deleted")
+            self.emit_detection(state, alarm, "State", "1")
+            self.emit_detection(state, region, "State", "false", key="second")
+            self.emit_detection(state, alarm, "State", "0")
+        self.assertEqual([msg.kwargs["active"] for msg in send.call_args_list], [True] * 7 + [False])
+
+    def test_ignores_unmapped_topics_fields_and_values(self):
+        with patch.object(bridge, "send") as send:
+            for topic, field, value in [
+                ("tns1:RuleEngine/MyRuleDetector/VehicleDetect", "State", "true"),
+                ("tns1:RuleEngine/MyRuleDetector/PeopleDetect", "IsPeople", "true"),
+                ("tns1:VideoSource/MotionAlarm", "State", "unknown"),
+            ]:
+                self.emit_detection({}, topic, field, value)
+        send.assert_not_called()
+
+    def emit_detection(self, state, topic, field, value, *, source_token="fixture", key=None, operation="Initialized"):
+        namespace = "{http://www.onvif.org/ver10/schema}"
+        message = etree.Element(namespace + "Message", PropertyOperation=operation)
+        source = etree.SubElement(message, namespace + "Source")
+        etree.SubElement(source, namespace + "SimpleItem", Name="VideoSource", Value=source_token)
+        if key is not None:
+            keys = etree.SubElement(message, namespace + "Key")
+            etree.SubElement(keys, namespace + "SimpleItem", Name="Rule", Value=key)
+        if value is not None:
+            data = etree.SubElement(message, namespace + "Data")
+            etree.SubElement(data, namespace + "SimpleItem", Name=field, Value=value)
+        notice = SimpleNamespace(Message=SimpleNamespace(_value_1=[message]))
+        reply = SimpleNamespace(NotificationMessage=[notice])
+        parser = SimpleNamespace(get_extracted_texts=lambda *_: [topic])
+        bridge.emit_events(reply, parser, state)
 
     def test_clip_match_requires_unique_interval_containing_event(self):
         recordings = [

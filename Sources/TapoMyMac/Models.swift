@@ -14,11 +14,25 @@ enum Detection: String, Codable, CaseIterable {
 }
 
 struct Camera: Codable, Identifiable, Equatable {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case tapo, onvif
+
+        var id: Self { self }
+        var title: String { self == .tapo ? "TP-Link Tapo" : "Other ONVIF camera" }
+        var defaultPort: Int { self == .tapo ? 2020 : 80 }
+    }
+
     var id = UUID()
     var name = ""
     var host = ""
     var port = 2020
     var muted = false
+    private var cameraKind: Kind?
+
+    var kind: Kind {
+        get { cameraKind ?? .tapo }
+        set { cameraKind = newValue }
+    }
 }
 
 struct Credentials: Codable {
@@ -85,6 +99,7 @@ struct HelperMessage: Decodable {
     let host: String?
     let port: Int?
     let name: String?
+    let cameraKind: Camera.Kind?
 }
 
 enum Keychain {

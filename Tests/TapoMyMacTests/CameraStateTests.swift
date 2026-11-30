@@ -2,6 +2,18 @@ import XCTest
 @testable import TapoMyMac
 
 final class CameraStateTests: XCTestCase {
+    func testExistingCameraDecodesAsTapoAndGenericCameraRoundTrips() throws {
+        let oldProfile = """
+            {"id":"00000000-0000-0000-0000-000000000001","name":"Front","host":"192.0.2.1","port":2020,"muted":true}
+            """
+        var camera = try JSONDecoder().decode(Camera.self, from: Data(oldProfile.utf8))
+        XCTAssertEqual(camera.kind, .tapo)
+        XCTAssertTrue(camera.muted)
+        camera.kind = .onvif
+        let updatedProfile = try JSONEncoder().encode(camera)
+        XCTAssertEqual(try JSONDecoder().decode(Camera.self, from: updatedProfile), camera)
+    }
+
     func testShortEventsKeepTheirIconColorUntilOrdinaryExpiry() {
         let start = Date(timeIntervalSince1970: 100)
         var camera = CameraState()
