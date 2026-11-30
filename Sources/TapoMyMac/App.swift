@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var dashboardWindow: NSWindow?
     private let playback = Playback()
     private let dashboard = CameraDashboard()
+    private let loginItem = LaunchAtLogin()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         watcher = Watcher()
@@ -39,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         popover.animates = false
         popover.contentViewController = NSHostingController(rootView: MenuPanel(
             watcher: watcher,
+            loginItem: loginItem,
             showCameras: { [weak self] in self?.showCameras() },
             showDashboard: { [weak self] in self?.showDashboard() },
             showHistory: { [weak self] in self?.showHistory() },
@@ -81,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            loginItem.refresh()
             if let controller = popover.contentViewController as? NSHostingController<MenuPanel> {
                 let availableHeight = button.window?.screen?.visibleFrame.height ?? 700
                 popover.contentSize = controller.sizeThatFits(

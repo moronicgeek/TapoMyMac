@@ -11,6 +11,12 @@ Click an alert or an entry in today’s Alert History to look up the SD-card rec
 - **All Cameras…** opens a dashboard with a High Quality live tile for each configured camera. Simultaneous High Quality playback across multiple physical cameras is still unverified.
 - See [plan.md](plan.md) for the verification checklist.
 
+## Install from a release
+
+Open [GitHub Releases](https://github.com/moronicgeek/TapoMyMac/releases) and choose the macOS ZIP for Apple silicon (`arm64`) or Intel (`x86_64`). Unzip it, drag **Tapo My Mac** into Applications, and open it. The app needs macOS 14 or later and includes its Python camera runtime, `ffmpeg`, and `ffprobe`.
+
+Tapo My Mac is licensed under [GPLv3](LICENSE). Each release includes a corresponding source archive for each installer. Third-party components retain their own licenses.
+
 ## Build and run locally
 
 Use macOS 14 or later, Swift 6 from Xcode, Python 3.11 or later, and FFmpeg on your local PATH for SD-card downloads. The built app uses a project-local Python environment for ONVIF, live video decoding, and SD-card retrieval.
@@ -22,6 +28,50 @@ open '.build/Tapo My Mac.app'
 ```
 
 Open **Manage Cameras…** from the menu bar. Choose **Scan for Cameras…** on your local network or enter the camera’s local IPv4 address and ONVIF port manually. Enter the camera’s Tapo Camera Account, choose **Test Connection**, then **Add Camera**. Allow local network access and notifications if macOS prompts you.
+
+To start watching automatically when you sign in, turn on **Launch at Login** in the menu. If macOS requires approval, choose **Approve in Login Items…**.
+
+## Package a release
+
+### Sign and notarize locally
+
+Install Xcode, [uv](https://docs.astral.sh/uv/), and `pkg-config` (provided by `pkgconf`) on the build Mac. Use the existing Developer ID Application identity shown by `security find-identity -v -p codesigning`.
+
+Create a local Apple notary profile in Terminal. Use the Apple Developer account and team associated with the signing certificate. To use an Apple Account, press Return at the API key path prompt, then enter an [app-specific password](https://support.apple.com/en-us/102654) at the secure password prompt. You can also provide the path to an existing App Store Connect API key. Apple validates the credentials and stores them in Keychain. [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+
+```sh
+xcrun notarytool store-credentials tapo-release
+```
+
+Build with the identity and Keychain profile. The script submits the signed app to Apple, staples the ticket, and checks the packaged app with Gatekeeper.
+
+```sh
+TAPO_SIGN_IDENTITY='<Developer ID Application identity>' \
+TAPO_NOTARY_PROFILE=tapo-release \
+Scripts/package-release.sh
+```
+
+The script writes a ZIP and SHA-256 checksum to `.build/release` for the architecture of the build Mac. Running `Scripts/package-release.sh` on its own creates an `-adhoc` test archive. Setting only the signing identity creates a `-signed-unnotarized` archive.
+
+### Sign and notarize in GitHub Actions
+
+Pull requests and manual runs of the **macOS release** workflow build and test ad-hoc archives for both Mac architectures without uploading them. To create a draft GitHub release with Apple-notarized archives, push a `vX.Y.Z` tag after configuring these GitHub Actions repository secrets and completing the redistribution review below.
+
+Export the **Developer ID Application** identity from Keychain Access as a password-protected PKCS#12 file. Use an [App Store Connect team API key](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api) for notarization. Add the values under **Settings → Secrets and variables → Actions** in the repository. Keep the credential files outside the checkout. [GitHub's signing setup](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
+
+| Secret | Value |
+| --- | --- |
+| `CSC_LINK` | Base64-encoded PKCS#12 containing the Developer ID Application certificate and its private key |
+| `CSC_KEY_PASSWORD` | Password for the PKCS#12 file |
+| `APPLE_API_KEY_ID` | App Store Connect API key ID |
+| `APPLE_API_KEY_P8` | Contents of the corresponding App Store Connect API `.p8` file |
+| `APPLE_API_ISSUER` | App Store Connect issuer ID |
+
+### Third-party redistribution
+
+The release builds its SD-card tools and shared libraries from [FFmpeg 8.1.3 source](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz) with GPL and nonfree options disabled. It builds PyAV from source against those same libraries. Exact source archives, build configuration, license notices, and the Python package inventory are bundled in `Contents/Resources/ThirdParty`. [FFmpeg's redistribution checklist](https://ffmpeg.org/legal.html).
+
+Before creating a release tag, complete the [third-party redistribution review](Support/ThirdPartyRuntime.md), including python-kasa and the native code in the other Python packages. Once the review and any required source distribution are complete, set the GitHub Actions repository variable `TAPO_RELEASE_DISTRIBUTION_READY` to `true` to enable release uploads.
 
 ## Camera setup
 

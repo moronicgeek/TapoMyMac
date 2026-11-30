@@ -18,10 +18,13 @@ final class CameraWorker {
         onExit: @escaping @MainActor () -> Void
     ) throws {
         self.action = action
-        guard
-            let helper = Bundle.main.url(forResource: "camera_bridge", withExtension: "py"),
-            let python = Bundle.main.object(forInfoDictionaryKey: "CameraPython") as? String,
-            FileManager.default.isExecutableFile(atPath: python)
+        let bundle = Bundle.main
+        let bundledPython = bundle.resourceURL?.appendingPathComponent("CameraRuntime/bin/python3")
+        let developmentPython = (bundle.object(forInfoDictionaryKey: "CameraPython") as? String)
+            .map { URL(fileURLWithPath: $0) }
+        guard let helper = bundle.url(forResource: "camera_bridge", withExtension: "py"),
+              let python = [bundledPython, developmentPython].compactMap({ $0 })
+                .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
         else {
             throw WorkerError.missingRuntime
         }
@@ -37,10 +40,14 @@ final class CameraWorker {
         }
         let data = try JSONSerialization.data(withJSONObject: request) + Data([10])
 
-        process.executableURL = URL(fileURLWithPath: python)
+        process.executableURL = python
         process.arguments = ["-B", "-u", helper.path]
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        let searchPaths: [String?] = [
+            bundle.executableURL?.deletingLastPathComponent().path(percentEncoded: false),
+            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+        ]
+        environment["PATH"] = searchPaths.compactMap { $0 }.joined(separator: ":")
         for key in environment.keys {
             if key.lowercased().hasSuffix("_proxy") || key.starts(with: "PYTHON") {
                 environment.removeValue(forKey: key)

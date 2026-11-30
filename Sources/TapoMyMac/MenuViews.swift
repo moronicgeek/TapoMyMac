@@ -1,15 +1,48 @@
 import Darwin
 import Network
+import ServiceManagement
 import SwiftUI
 
 extension Detection {
     var tint: Color { self == .person ? .red : Color(red: 0.72, green: 0.49, blue: 0) }
 }
 
+@MainActor
+final class LaunchAtLogin: ObservableObject {
+    private let service = SMAppService.mainApp
+    @Published private(set) var status = SMAppService.Status.notRegistered
+    @Published private(set) var errorMessage: String?
+
+    var registered: Bool {
+        status == .enabled || status == .requiresApproval
+    }
+
+    func refresh() {
+        status = service.status
+    }
+
+    func setRegistered(_ enabled: Bool) {
+        refresh()
+        guard enabled != registered else { return }
+        errorMessage = nil
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        refresh()
+    }
+}
+
 struct MenuPanel: View {
     static let width: CGFloat = 354
 
     @ObservedObject var watcher: Watcher
+    @ObservedObject var loginItem: LaunchAtLogin
     let showCameras: () -> Void
     let showDashboard: () -> Void
     let showHistory: () -> Void
@@ -45,6 +78,16 @@ struct MenuPanel: View {
             menuButton("All Cameras…", action: showDashboard)
             menuButton("Alert History…", action: showHistory)
             menuButton("Manage Cameras…", action: showCameras)
+            Toggle("Launch at Login", isOn: Binding(
+                get: { loginItem.registered },
+                set: { loginItem.setRegistered($0) }
+            ))
+            if loginItem.status == .requiresApproval {
+                menuButton("Approve in Login Items…", action: SMAppService.openSystemSettingsLoginItems)
+            }
+            if let error = loginItem.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+            }
             menuButton("Quit Tapo My Mac", action: quit)
         }
         .toggleStyle(.checkbox)
