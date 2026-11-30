@@ -122,7 +122,7 @@ struct MenuPanel: View {
             Spacer(minLength: 0)
         }
         return HStack {
-            if let alert = state.latest, !state.active.isEmpty {
+            if camera.kind == .tapo, let alert = state.latest, !state.active.isEmpty {
                 Button { showClip(alert) } label: { title }
                     .buttonStyle(.plain)
                     .help("View \(camera.name) alert recording")
@@ -156,7 +156,8 @@ struct CameraSettings: View {
         let host: String
         let port: Int
         let name: String
-        var id: String { host }
+        let kind: Camera.Kind
+        var id: String { "\(host):\(port)" }
     }
 
     @ObservedObject var watcher: Watcher
@@ -202,14 +203,23 @@ struct CameraSettings: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(selected == nil ? "Add Camera" : "Edit Camera").font(.title2.bold())
                 Grid(alignment: .leading, horizontalSpacing: 15, verticalSpacing: 12) {
+                    GridRow {
+                        Text("Camera Type")
+                        Picker("Camera Type", selection: cameraKind) {
+                            ForEach(Camera.Kind.allCases) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                    }
                     GridRow { Text("Camera Name"); TextField("Front Door", text: $draft.name) }
                     GridRow { Text("IP Address"); TextField("Camera IP address", text: $draft.host) }
-                    GridRow { Text("ONVIF Port"); TextField("2020", text: $port) }
+                    GridRow { Text("ONVIF Port"); TextField(String(draft.kind.defaultPort), text: $port) }
                     GridRow { Text("Camera Account Username"); TextField("Enter username", text: $credentials.username) }
                     GridRow { Text("Camera Account Password"); SecureField("Enter password", text: $credentials.password) }
-                    GridRow {
-                        Text("TP-Link Sign-In Password")
-                        SecureField("Optional for SD-card playback", text: $credentials.playbackPassword)
+                    if draft.kind == .tapo {
+                        GridRow {
+                            Text("TP-Link Sign-In Password")
+                            SecureField("Optional for SD-card playback", text: $credentials.playbackPassword)
+                        }
                     }
                 }
                 .textFieldStyle(.roundedBorder)
@@ -267,6 +277,7 @@ struct CameraSettings: View {
                             if saved == nil {
                                 draft.name = camera.name
                                 draft.host = camera.host
+                                draft.kind = camera.kind
                                 port = String(camera.port)
                             }
                             showingScan = false
@@ -296,7 +307,7 @@ struct CameraSettings: View {
         cancelScan()
         let token = UUID()
         scanToken = token
-        scanMessage = "Looking for Tapo cameras on your network…"
+        scanMessage = "Looking for cameras on your network…"
         discovered = []
         do {
             scanWorker = try CameraWorker(action: "discover") { message in
@@ -306,8 +317,9 @@ struct CameraSettings: View {
                     guard let host = message.host, let port = message.port,
                           let name = message.name, IPv4Address(host) != nil,
                           (1...65535).contains(port) else { return }
-                    if !discovered.contains(where: { $0.host == host }) {
-                        discovered.append(DiscoveredCamera(host: host, port: port, name: name))
+                    if !discovered.contains(where: { $0.host == host && $0.port == port }) {
+                        discovered.append(DiscoveredCamera(host: host, port: port, name: name,
+                                                           kind: message.cameraKind ?? .tapo))
                     }
                 case "discoveryComplete":
                     scanMessage = discovered.isEmpty ? "No cameras replied. Check Local Network permission or enter the address manually." : ""
@@ -320,7 +332,7 @@ struct CameraSettings: View {
                 guard scanToken == token else { return }
                 scanToken = nil
                 scanWorker = nil
-                if scanMessage == "Looking for Tapo cameras on your network…" {
+                if scanMessage == "Looking for cameras on your network…" {
                     scanMessage = "The camera scan didn’t finish. Try again."
                 }
             }
@@ -344,11 +356,18 @@ struct CameraSettings: View {
             !credentials.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !credentials.password.isEmpty
     }
 
+    private var cameraKind: Binding<Camera.Kind> {
+        Binding(get: { draft.kind }, set: { kind in
+            if port == String(draft.kind.defaultPort) { port = String(kind.defaultPort) }
+            draft.kind = kind
+        })
+    }
+
     private var configuredCamera: Camera {
         var camera = draft
         camera.name = camera.name.trimmingCharacters(in: .whitespacesAndNewlines)
         camera.host = camera.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        camera.port = Int(port) ?? 2020
+        camera.port = Int(port) ?? camera.kind.defaultPort
         return camera
     }
 
@@ -503,7 +522,11 @@ struct HistoryWindow: View {
                             .foregroundStyle(alert.detection.tint)
                     }.width(min: 125, ideal: 155)
                     TableColumn("Recording") { alert in
-                        Button("View Clip") { showClip(alert) }
+                        if let camera = watcher.cameras.first(where: { $0.id == alert.cameraID }), camera.kind == .tapo {
+                            Button("View Clip") { showClip(alert) }
+                        } else {
+                            Text("Unavailable").foregroundStyle(.secondary)
+                        }
                     }.width(min: 95, ideal: 100)
                 }
             }

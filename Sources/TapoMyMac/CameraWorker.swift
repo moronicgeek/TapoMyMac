@@ -34,9 +34,12 @@ final class CameraWorker {
         if let camera, let credentials {
             request["host"] = camera.host
             request["port"] = camera.port
+            request["cameraKind"] = camera.kind.rawValue
             request["username"] = credentials.username
             request["password"] = credentials.password
-            request["playbackPassword"] = credentials.playbackPassword
+            if action == "clip" {
+                request["playbackPassword"] = credentials.playbackPassword
+            }
         }
         let data = try JSONSerialization.data(withJSONObject: request) + Data([10])
 

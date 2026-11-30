@@ -11,11 +11,13 @@ Click an alert or an entry in today’s Alert History to look up the SD-card rec
 - **All Cameras…** opens a dashboard with a High Quality live tile for each configured camera. Simultaneous High Quality playback across multiple physical cameras is still unverified.
 - See [plan.md](plan.md) for the verification checklist.
 
-## ONVIF alerts on other cameras
+## Other ONVIF cameras
 
-The event parser recognizes a second Tapo person topic, standard ONVIF motion alarms, Axis VMD3 motion, and Reolink person events. These mappings have fixture coverage. Physical camera testing in this app has verified the Tapo C320WS. Event delivery on other models depends on firmware and whether the camera sends those topics through ONVIF PullPoint.
+In **Manage Cameras**, scan the local network or choose **Add Camera**, then select **Other ONVIF camera**. Enter the camera's local IPv4 address, ONVIF HTTP port, and ONVIF account. **Test Connection** checks that the camera responds to an event subscription. Trigger motion and person detections separately and check **Alert History**.
 
-Try **Test Connection** with the camera's ONVIF address, port, and account. Trigger motion and person detections separately and check **Alert History**. Live View uses Tapo RTSP stream paths, and SD-card clip retrieval uses Tapo's recording interface. Verify each feature separately for other cameras.
+Live View asks the camera for its RTSP stream and uses the highest or lowest resolution profile for its first video source. Opening a notification for a generic ONVIF camera takes you to Live View. SD-card clip retrieval uses Tapo's recording interface.
+
+The event parser recognizes a second Tapo person topic, standard ONVIF motion alarms, Axis VMD3 motion, and Reolink person events. These mappings have fixture coverage. Physical camera testing in this app has verified the Tapo C320WS. Event delivery on other models depends on firmware and which topics the camera sends through ONVIF PullPoint.
 
 ## Install from a release
 
