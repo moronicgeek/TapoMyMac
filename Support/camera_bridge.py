@@ -18,6 +18,10 @@ STOP = threading.Event()
 TOPICS = {
     "RuleEngine/CellMotionDetector/Motion": ("motion", "IsMotion"),
     "RuleEngine/PeopleDetector/People": ("person", "IsPeople"),
+    "RuleEngine/CellMotionDetector/People": ("person", "IsPeople"),
+    "VideoSource/MotionAlarm": ("motion", "State"),
+    "RuleEngine/MotionRegionDetector/Motion": ("motion", "State"),
+    "RuleEngine/MyRuleDetector/PeopleDetect": ("person", "State"),
 }
 
 
@@ -51,30 +55,51 @@ def lease_deadline(reply):
     return time.monotonic() + max(1, remaining - 15)
 
 
-def emit_events(reply, parser):
+def event_identity(topic, message):
+    # Source and Key are separate lists in an ONVIF property message.
+    identifiers = []
+    for section in ("Source", "Key"):
+        items = message.findall(f".//{{*}}{section}/{{*}}SimpleItem")
+        identifiers.append(tuple(sorted((item.get("Name", ""), item.get("Value", "")) for item in items)))
+    return (topic, *identifiers)
+
+
+def emit_events(reply, parser, active_sources):
     notices = getattr(reply, "NotificationMessage", None) or []
     topics = parser.get_extracted_texts("topic", len(notices))
     camera_now = timestamp(getattr(reply, "CurrentTime", None))
     offset = time.time() - camera_now if camera_now is not None else 0
     for topic, notice in zip(topics, notices):
-        topic = (topic or "").strip()
-        event = TOPICS.get(topic.rsplit(":", 1)[-1])
+        topic = "/".join(segment.strip().split(":", 1)[-1] for segment in (topic or "").split("/"))
+        event = TOPICS.get(topic)
+        if event is None and re.fullmatch(r"RuleEngine/VMD3/vmd3_video_[1-9][0-9]*", topic):
+            event = ("motion", "active")
         if event is None:
             continue
         kind, field = event
         for message in getattr(notice.Message, "_value_1", None) or []:
-            for item in message.findall(".//{*}Data/{*}SimpleItem"):
-                if item.get("Name") != field:
-                    continue
-                value = (item.get("Value") or "").lower()
-                if value in {"true", "false", "1", "0"}:
-                    send(
-                        "event",
-                        detection=kind,
-                        active=value in {"true", "1"},
-                        timestamp=timestamp(message.get("UtcTime")),
-                        clockOffset=offset,
-                    )
+            value = next((
+                item.get("Value", "").strip().lower()
+                for item in message.findall(".//{*}Data/{*}SimpleItem")
+                if item.get("Name") == field
+            ), "")
+            if message.get("PropertyOperation") == "Deleted":
+                value = "false"
+            if value not in {"true", "false", "1", "0"}:
+                continue
+            identity = event_identity(topic, message)
+            sources = active_sources.setdefault(kind, set())
+            if value in {"true", "1"}:
+                sources.add(identity)
+            else:
+                sources.discard(identity)
+            send(
+                "event",
+                detection=kind,
+                active=bool(sources),
+                timestamp=timestamp(message.get("UtcTime")),
+                clockOffset=offset,
+            )
 
 
 def authorization_failed(error):
@@ -170,6 +195,7 @@ def watch(request, test=False):
                 reference = events.CreatePullPointSubscription()
             manager, pullpoint = subscription_clients(camera, reference, request["host"], request["port"])
             deadline = lease_deadline(reference)
+            active_sources = {}
             while not STOP.is_set():
                 if explicit_lease and time.monotonic() >= deadline:
                     try:
@@ -188,7 +214,7 @@ def watch(request, test=False):
                     backoff = 1
                 if test or STOP.is_set():
                     return
-                emit_events(reply, parser)
+                emit_events(reply, parser, active_sources)
                 STOP.wait(max(0, 0.25 - (time.monotonic() - before)))
         except Exception as error:
             if STOP.is_set():

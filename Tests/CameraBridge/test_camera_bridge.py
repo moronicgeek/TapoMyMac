@@ -98,10 +98,69 @@ class CameraBridgeTests(unittest.TestCase):
         ])
         parser = SimpleNamespace(get_extracted_texts=lambda *_: ["tns1:RuleEngine/PeopleDetector/People"])
         with patch.object(bridge, "send") as send:
-            bridge.emit_events(reply, parser)
+            bridge.emit_events(reply, parser, {})
         send.assert_called_once_with(
             "event", detection="person", active=True, timestamp=1795982400, clockOffset=0
         )
+
+    def test_recognizes_additional_topic_and_field_pairs(self):
+        for topic, field, detection in [
+            ("tns1:RuleEngine/CellMotionDetector/Motion", "IsMotion", "motion"),
+            ("tns1:RuleEngine/CellMotionDetector/People", "IsPeople", "person"),
+            ("tns1:VideoSource/MotionAlarm", "State", "motion"),
+            ("tns1:RuleEngine/MotionRegionDetector/Motion", "State", "motion"),
+            ("tns1:RuleEngine/tnsaxis:VMD3/vmd3_video_2", "active", "motion"),
+            ("tns1:RuleEngine/MyRuleDetector/PeopleDetect", "State", "person"),
+        ]:
+            with self.subTest(topic=topic), patch.object(bridge, "send") as send:
+                state = {}
+                for value in (" 1 ", "true", "0", "FALSE"):
+                    self.emit_detection(state, topic, field, value)
+                self.assertEqual(
+                    [(msg.kwargs["detection"], msg.kwargs["active"]) for msg in send.call_args_list],
+                    [(detection, True), (detection, True), (detection, False), (detection, False)],
+                )
+
+    def test_clearing_one_rule_keeps_other_rules_and_topics_active(self):
+        region = "tns1:RuleEngine/MotionRegionDetector/Motion"
+        alarm = "tns1:VideoSource/MotionAlarm"
+        state = {}
+        with patch.object(bridge, "send") as send:
+            self.emit_detection(state, region, "State", "true", key="first")
+            self.emit_detection(state, region, "State", "true", key="second")
+            self.emit_detection(state, region, "State", "true", source_token="other", key="first")
+            self.emit_detection(state, region, "State", "false", source_token="other", key="first")
+            self.emit_detection(state, region, "State", None, key="first", operation="Deleted")
+            self.emit_detection(state, alarm, "State", "1")
+            self.emit_detection(state, region, "State", "false", key="second")
+            self.emit_detection(state, alarm, "State", "0")
+        self.assertEqual([msg.kwargs["active"] for msg in send.call_args_list], [True] * 7 + [False])
+
+    def test_ignores_unmapped_topics_fields_and_values(self):
+        with patch.object(bridge, "send") as send:
+            for topic, field, value in [
+                ("tns1:RuleEngine/MyRuleDetector/VehicleDetect", "State", "true"),
+                ("tns1:RuleEngine/MyRuleDetector/PeopleDetect", "IsPeople", "true"),
+                ("tns1:VideoSource/MotionAlarm", "State", "unknown"),
+            ]:
+                self.emit_detection({}, topic, field, value)
+        send.assert_not_called()
+
+    def emit_detection(self, state, topic, field, value, *, source_token="fixture", key=None, operation="Initialized"):
+        namespace = "{http://www.onvif.org/ver10/schema}"
+        message = etree.Element(namespace + "Message", PropertyOperation=operation)
+        source = etree.SubElement(message, namespace + "Source")
+        etree.SubElement(source, namespace + "SimpleItem", Name="VideoSource", Value=source_token)
+        if key is not None:
+            keys = etree.SubElement(message, namespace + "Key")
+            etree.SubElement(keys, namespace + "SimpleItem", Name="Rule", Value=key)
+        if value is not None:
+            data = etree.SubElement(message, namespace + "Data")
+            etree.SubElement(data, namespace + "SimpleItem", Name=field, Value=value)
+        notice = SimpleNamespace(Message=SimpleNamespace(_value_1=[message]))
+        reply = SimpleNamespace(NotificationMessage=[notice])
+        parser = SimpleNamespace(get_extracted_texts=lambda *_: [topic])
+        bridge.emit_events(reply, parser, state)
 
     def test_clip_match_requires_unique_interval_containing_event(self):
         recordings = [

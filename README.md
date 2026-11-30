@@ -11,6 +11,12 @@ Click an alert or an entry in today’s Alert History to look up the SD-card rec
 - **All Cameras…** opens a dashboard with a High Quality live tile for each configured camera. Simultaneous High Quality playback across multiple physical cameras is still unverified.
 - See [plan.md](plan.md) for the verification checklist.
 
+## ONVIF alerts on other cameras
+
+The event parser recognizes a second Tapo person topic, standard ONVIF motion alarms, Axis VMD3 motion, and Reolink person events. These mappings have fixture coverage. Physical camera testing in this app has verified the Tapo C320WS. Event delivery on other models depends on firmware and whether the camera sends those topics through ONVIF PullPoint.
+
+Try **Test Connection** with the camera's ONVIF address, port, and account. Trigger motion and person detections separately and check **Alert History**. Live View uses Tapo RTSP stream paths, and SD-card clip retrieval uses Tapo's recording interface. Verify each feature separately for other cameras.
+
 ## Install from a release
 
 Open [GitHub Releases](https://github.com/moronicgeek/TapoMyMac/releases) and choose the macOS ZIP for Apple silicon (`arm64`) or Intel (`x86_64`). Unzip it, drag **Tapo My Mac** into Applications, and open it. The app needs macOS 14 or later and includes its Python camera runtime, `ffmpeg`, and `ffprobe`.
