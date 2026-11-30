@@ -3,23 +3,31 @@
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from hashlib import file_digest
+from http.client import IncompleteRead
 from importlib.metadata import distributions
 import json
 from pathlib import Path
 import shutil
 import sys
 import tarfile
+from time import sleep
 from urllib.parse import quote, urlsplit
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 
 def download(url, destination, expected=None):
-    try:
-        with urlopen(url, timeout=90) as response, destination.open("wb") as output:
-            shutil.copyfileobj(response, output)
-    except URLError as error:
-        raise RuntimeError(f"Could not download {url}: {error.reason}") from error
+    for attempt in range(3):
+        try:
+            with urlopen(url, timeout=90) as response, destination.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            break
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+            permanent_http_error = isinstance(error, HTTPError) and error.code not in {408, 429} and error.code < 500
+            if attempt == 2 or permanent_http_error:
+                reason = getattr(error, "reason", str(error))
+                raise RuntimeError(f"Could not download {url}: {reason}") from error
+            sleep(2 ** attempt)
     with destination.open("rb") as source:
         digest = file_digest(source, "sha256").hexdigest()
     if expected is not None and digest != expected:
