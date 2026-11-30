@@ -15,6 +15,8 @@ Click an alert or an entry in today’s Alert History to look up the SD-card rec
 
 Open [GitHub Releases](https://github.com/moronicgeek/TapoMyMac/releases) and choose the macOS ZIP for Apple silicon (`arm64`) or Intel (`x86_64`). Unzip it, drag **Tapo My Mac** into Applications, and open it. The app needs macOS 14 or later and includes its Python camera runtime, `ffmpeg`, and `ffprobe`.
 
+Tapo My Mac is licensed under [GPLv3](LICENSE). Each release includes a corresponding source archive for each installer. Third-party components retain their own licenses.
+
 ## Build and run locally
 
 Use macOS 14 or later, Swift 6 from Xcode, Python 3.11 or later, and FFmpeg on your local PATH for SD-card downloads. The built app uses a project-local Python environment for ONVIF, live video decoding, and SD-card retrieval.

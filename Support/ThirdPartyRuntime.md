@@ -5,8 +5,8 @@
 - `Python` contains provenance, build metadata, and the license texts supplied for the exact Python Build Standalone archive and its native components.
 - `Python-Packages.tsv` lists the Python distributions and their notices as supplied in this app's `CameraRuntime/lib/python3.13/site-packages`. The table describes package declarations. It does not assign licenses to combined distributions or to native code incorporated in upstream wheels.
 
-## Public release review
+## Public releases
 
-Review redistribution terms for the complete app before enabling release uploads. The project's license is an owner decision. The bundled python-kasa 0.13.0 distribution declares GPL-3.0-or-later and is imported by the camera process. The corresponding source and license obligations for the resulting distribution need review, including the project's choice of license or any replacement for that integration.
+Tapo My Mac is licensed under GPLv3 and uses python-kasa under GPL-3.0-or-later. Get the matching `-source.tar.gz` archive from the same [GitHub release](https://github.com/moronicgeek/TapoMyMac/releases) as your installer. It includes the project checkout and build scripts, FFmpeg and PyAV sources, installed Python package source distributions, CPython sources and the Python Build Standalone build recipe, and the separate OpenSSL sources used by the cryptography wheel.
 
-Use the recorded Python Build Standalone release and `PYTHON.json` to review its exact native dependencies. Review native contents of third-party wheels such as cryptography and lxml separately. Retain any required notices, source offer, or corresponding source for those components. FFmpeg and PyAV source archives in this package cover these builds and do not settle those other obligations.
+The standalone Python build recipe, `PYTHON.json`, and the installed package inventory identify the upstream components and their sources. The bundled lxml wheel includes its native dependency notices in its license files. To build your own copy, extract the source archive, open `TapoMyMac`, and follow the local build or release packaging instructions in its README. Modified builds can use ad-hoc signing.

@@ -39,6 +39,7 @@ uv pip install --python "$python" --only-binary :all: \
     --target "$source_runtime/$site_packages" -r Support/requirements.txt "$tmp/wheels/"av-*.whl
 
 cp Support/ThirdPartyRuntime.md "$third_party/"
+cp LICENSE "$third_party/Tapo-My-Mac-LICENSE.txt"
 cp Scripts/build-ffmpeg.sh "$third_party/FFmpeg/"
 cp Scripts/build-pyav.sh "$third_party/PyAV/"
 cp Scripts/prepare-release-python.sh "$third_party/Python/"
@@ -60,6 +61,13 @@ TAPO_APP_BUNDLE="$app" TAPO_BUILD_CONFIGURATION=release TAPO_DEFER_APP_SIGNING=1
 env -i PATH=/usr/bin:/bin "$runtime/bin/python3" -IB Tests/CameraBridge/check_packaged_codecs.py "$app"
 "$runtime/bin/python3" -IB Scripts/inventory-released-python.py \
     "$runtime/$site_packages" "$third_party/Python-Packages.tsv"
+source_archive="TapoMyMac-v$version-macos-$(uname -m)-source.tar.gz"
+if [[ "${TAPO_RELEASE_SOURCES:-0}" == 1 || -n "$notary_profile" ]]; then
+    "$runtime/bin/python3" -IB Scripts/collect-release-sources.py \
+        "$runtime/$site_packages" "$third_party" "$tmp/source"
+    git archive --format=tar --prefix=TapoMyMac/ HEAD | tar -xf - -C "$tmp/source"
+    tar -czf "$tmp/$source_archive" -C "$tmp" source
+fi
 /usr/libexec/PlistBuddy -c 'Delete :CameraPython' "$plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -replace CFBundleVersion -string "$build_number" "$plist"
@@ -132,4 +140,8 @@ fi
 
 mv "$tmp/$archive" "$output/$archive"
 (cd "$output" && shasum -a 256 "$archive" > "$archive.sha256")
+if [[ -f "$tmp/$source_archive" ]]; then
+    mv "$tmp/$source_archive" "$output/$source_archive"
+    (cd "$output" && shasum -a 256 "$source_archive" > "$source_archive.sha256")
+fi
 printf '%s\n' "$output/$archive"

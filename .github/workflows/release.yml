@@ -22,6 +22,8 @@ jobs:
     name: Build macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      TAPO_RELEASE_SOURCES: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -107,7 +109,9 @@ jobs:
         if: github.event_name == 'push'
         with:
           name: macos-${{ matrix.arch }}
-          path: .build/release/*.zip*
+          path: |
+            .build/release/*.zip*
+            .build/release/*-source.tar.gz*
           if-no-files-found: error
 
   release:
@@ -130,6 +134,10 @@ jobs:
           cd release
           arm="TapoMyMac-${GITHUB_REF_NAME}-macos-arm64.zip"
           intel="TapoMyMac-${GITHUB_REF_NAME}-macos-x86_64.zip"
-          sha256sum -c "$arm.sha256" "$intel.sha256"
+          arm_source="${arm%.zip}-source.tar.gz"
+          intel_source="${intel%.zip}-source.tar.gz"
+          sha256sum -c "$arm.sha256" "$intel.sha256" "$arm_source.sha256" "$intel_source.sha256"
           gh release create "$GITHUB_REF_NAME" "$arm" "$arm.sha256" "$intel" "$intel.sha256" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
+            "$arm_source" "$arm_source.sha256" "$intel_source" "$intel_source.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft \
+            --notes "Requires macOS 14 or later. Unzip the installer for your Mac and move Tapo My Mac to Applications. The matching source archives and checksums are included below."
