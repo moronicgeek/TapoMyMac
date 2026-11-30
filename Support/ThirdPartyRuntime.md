@@ -7,6 +7,6 @@
 
 ## Public releases
 
-Tapo My Mac is licensed under GPLv3 and uses python-kasa under GPL-3.0-or-later. Get the matching `-source.tar.gz` archive from the same [GitHub release](https://github.com/moronicgeek/TapoMyMac/releases) as your installer. It includes the project checkout and build scripts, FFmpeg and PyAV sources, installed Python package source distributions, CPython sources and the Python Build Standalone build recipe, and the separate OpenSSL sources used by the cryptography wheel.
+Tapo My Mac is licensed under GPLv3 and uses python-kasa under GPL-3.0-or-later. Get the matching `-source.tar.gz` archive from the same [GitHub release](https://github.com/moronicgeek/TapoMyMac/releases) as your installer. It includes the project checkout and build scripts, FFmpeg and PyAV sources, the installed Python package sources, and the CPython sources and native dependencies identified by the Python Build Standalone recipe. It also includes the separate native library sources used by the cryptography and lxml wheels.
 
 The standalone Python build recipe, `PYTHON.json`, and the installed package inventory identify the upstream components and their sources. The bundled lxml wheel includes its native dependency notices in its license files. To build your own copy, extract the source archive, open `TapoMyMac`, and follow the local build or release packaging instructions in its README. Modified builds can use ad-hoc signing.
