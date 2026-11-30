@@ -70,8 +70,10 @@ final class CameraWorker {
         DispatchQueue.global(qos: .userInitiated).async {
             var pending = Data()
             let decoder = JSONDecoder()
-            // A live worker can stay open for hours. Read each available chunk immediately.
-            while case let chunk = outputHandle.availableData, !chunk.isEmpty {
+            // Drain temporary Foundation objects per read, even if the worker runs for hours.
+            while autoreleasepool(invoking: {
+                let chunk = outputHandle.availableData
+                guard !chunk.isEmpty else { return false }
                 var start = chunk.startIndex
                 while let end = chunk[start...].firstIndex(of: 10) {
                     pending.append(contentsOf: chunk[start..<end])
@@ -84,9 +86,10 @@ final class CameraWorker {
                 pending.append(contentsOf: chunk[start...])
                 if pending.count > 4 * 1024 * 1024 {
                     child.terminate()
-                    break
+                    return false
                 }
-            }
+                return true
+            }) {}
             child.waitUntilExit()
             DispatchQueue.main.async { onExit() }
         }
