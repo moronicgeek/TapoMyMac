@@ -90,11 +90,16 @@ jobs:
           printf '%s' "$CSC_LINK" | base64 -D > "$signing_dir/certificate.p12"
           security import "$signing_dir/certificate.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -f pkcs12 -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
           identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
           if [[ -z "$identity" ]]; then
             echo "::error::The certificate must be a Developer ID Application identity with its private key."
             exit 1
           fi
+          printf 'int main(void) { return 0; }\n' | clang -x c -o "$signing_dir/signing-probe" -
+          codesign --force --sign "$identity" --keychain "$keychain" --timestamp --options runtime "$signing_dir/signing-probe"
+          codesign --verify --strict "$signing_dir/signing-probe"
+          echo "Developer ID signing verified."
 
           printf '%s' "$APPLE_API_KEY_P8" > "$signing_dir/notary.p8"
           xcrun notarytool store-credentials tapo-release --keychain "$keychain" --key "$signing_dir/notary.p8" \

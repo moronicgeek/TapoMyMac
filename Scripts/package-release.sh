@@ -98,7 +98,14 @@ if [[ -n "$notary_profile" ]]; then
         notary_args+=(--keychain "$TAPO_SIGN_KEYCHAIN")
     fi
     /usr/bin/ditto -c -k --keepParent "$app" "$tmp/notarize.zip"
-    xcrun notarytool submit "$tmp/notarize.zip" "${notary_args[@]}" --wait --timeout 30m
+    xcrun notarytool submit "$tmp/notarize.zip" "${notary_args[@]}" --wait --timeout 30m \
+        --output-format json > "$tmp/notary-result.json"
+    cat "$tmp/notary-result.json"
+    if [[ "$(plutil -extract status raw "$tmp/notary-result.json")" != Accepted ]]; then
+        submission="$(plutil -extract id raw "$tmp/notary-result.json")"
+        xcrun notarytool log "$submission" "${notary_args[@]}"
+        exit 1
+    fi
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
     variant=
