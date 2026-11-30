@@ -54,7 +54,9 @@ codesign --force --sign - "$runtime/bin/python$python_minor"
 for tool in ffmpeg ffprobe; do
     install_name_tool -add_rpath '@executable_path/../Frameworks' "$executables/$tool"
 done
-TAPO_APP_BUNDLE="$app" TAPO_BUILD_CONFIGURATION=release Scripts/build-app.sh "$runtime/bin/python3"
+# Sign the release bundle only after all its nested executables and libraries are signed.
+TAPO_APP_BUNDLE="$app" TAPO_BUILD_CONFIGURATION=release TAPO_DEFER_APP_SIGNING=1 \
+    Scripts/build-app.sh "$runtime/bin/python3"
 env -i PATH=/usr/bin:/bin "$runtime/bin/python3" -IB Tests/CameraBridge/check_packaged_codecs.py "$app"
 "$runtime/bin/python3" -IB Scripts/inventory-released-python.py \
     "$runtime/$site_packages" "$third_party/Python-Packages.tsv"

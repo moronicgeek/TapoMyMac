@@ -43,5 +43,7 @@ cp "$icon_build/AppIcon.icns" "$icon_build/Assets.car" "$app/Contents/Resources/
 escaped="${camera_python//\\/\\\\}"
 escaped="${escaped//\"/\\\"}"
 /usr/libexec/PlistBuddy -c "Add :CameraPython string \"$escaped\"" "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
+if [[ "${TAPO_DEFER_APP_SIGNING:-0}" != 1 ]]; then
+    codesign --force --sign - "$app"
+fi
 printf '%s\n' "$app"
