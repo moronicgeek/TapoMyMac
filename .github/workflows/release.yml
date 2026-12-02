@@ -150,7 +150,7 @@ jobs:
             export TAPO_RELEASE_VERSION="${GITHUB_REF_NAME#v}"
             export TAPO_BUILD_NUMBER="$GITHUB_RUN_NUMBER"
           fi
-          ./gradlew --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+          ./gradlew --no-daemon --info :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
       - name: Prepare the unsigned Android APK and source
         if: github.event_name == 'push'
         run: |
