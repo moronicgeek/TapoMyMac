@@ -3,8 +3,8 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Watch Tapo camera activity, open live feeds, and manage notifications from the macOS menu bar.">
-    <title>Tapo My Mac | Tapo cameras in your Mac menu bar</title>
+    <meta name="description" content="Watch Tapo, ONVIF, and EZVIZ cameras on Mac and Android. Open live feeds, see detection alerts, and sync camera settings over your local network.">
+    <title>Tapo My Mac | Cameras on Mac and Android</title>
     <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
     <link rel="stylesheet" href="site.css">
 </head>
@@ -18,6 +18,7 @@
                 Tapo My Mac
             </a>
             <nav aria-label="Site">
+                <a href="#download">Downloads</a>
                 <a href="#connect">Setup</a>
                 <a href="#compatibility">Compatibility</a>
                 <a href="https://github.com/moronicgeek/TapoMyMac">GitHub</a>
@@ -28,21 +29,30 @@
     <main id="main">
         <section class="hero wrap" aria-labelledby="title">
             <div class="hero-copy">
-                <h1 id="title">Your Tapo cameras, one glance away.</h1>
-                <p>See camera activity, open a live feed, and decide which alerts reach you. Tapo My Mac runs in the macOS menu bar while your Mac is awake and can reach your cameras.</p>
-                <a class="button" href="#connect">Connect a camera</a>
+                <h1 id="title">Your cameras on Mac and Android.</h1>
+                <p>Open live feeds, check motion and person detections, and replay Tapo recordings. Use the Mac menu bar or import your cameras to Android over your local network.</p>
+                <a class="button" href="#connect">Set up your cameras</a>
             </div>
-            <figure class="hero-figure">
-                <img src="mockups/menu-bar-dropdown.png" alt="Example menu with person activity at Front Door and motion at a muted Garden camera" width="1536" height="1024" fetchpriority="high">
-                <figcaption>Menu bar design mock-up</figcaption>
-            </figure>
+            <section id="download" class="downloads" aria-labelledby="download-title">
+                <h2 id="download-title">Download v0.1.5</h2>
+                <h3>macOS 14 or later</h3>
+                <ul>
+                    <li><a href="https://github.com/moronicgeek/TapoMyMac/releases/download/v0.1.5/TapoMyMac-v0.1.5-macos-arm64.zip">Download for Apple silicon</a> <span>ZIP</span></li>
+                    <li><a href="https://github.com/moronicgeek/TapoMyMac/releases/download/v0.1.5/TapoMyMac-v0.1.5-macos-x86_64.zip">Download for Intel</a> <span>ZIP</span></li>
+                </ul>
+                <h3>Android 8.0 or later</h3>
+                <ul>
+                    <li><a href="https://github.com/moronicgeek/TapoMyMac/releases/download/v0.1.5/TapoMyMac-v0.1.5-android.apk">Download for Android</a> <span>APK</span></li>
+                </ul>
+                <p><a href="https://github.com/moronicgeek/TapoMyMac/releases/tag/v0.1.5">Release notes, checksums, and source</a></p>
+            </section>
         </section>
 
         <section class="features" aria-labelledby="features-title">
             <div class="wrap feature-inner">
                 <div class="feature-heading">
                     <h2 id="features-title">See what’s happening.</h2>
-                    <ul class="legend" aria-label="Menu bar icon states">
+                    <ul class="legend" aria-label="Mac menu bar icon states">
                         <li><span class="dot dot-idle" aria-hidden="true"></span> Idle</li>
                         <li><span class="dot dot-motion" aria-hidden="true"></span> Motion</li>
                         <li><span class="dot dot-person" aria-hidden="true"></span> Person</li>
@@ -50,16 +60,20 @@
                 </div>
                 <dl class="feature-list">
                     <div>
-                        <dt>Activity across cameras</dt>
-                        <dd>Hover over the menu bar icon to see which cameras are active. Keep motion and person notifications separate, and mute one camera or all of them while activity stays visible.</dd>
+                        <dt>A native Mac menu</dt>
+                        <dd>Check camera status at a glance. Open a camera’s submenu for Live View, mute controls, or an alert clip when available.</dd>
                     </div>
                     <div>
-                        <dt>Live View on demand</dt>
-                        <dd>Open a feed for any camera in the menu. Live View opens in High Quality and offers a Standard option.</dd>
+                        <dt>Live View for one camera or all of them</dt>
+                        <dd>Choose High Quality or Standard for a single feed, or open the all-camera view. Pan, tilt, or zoom on models that expose those controls through ONVIF.</dd>
                     </div>
                     <div>
-                        <dt>Today’s alerts in one place</dt>
-                        <dd>Open Alert History to revisit the day’s notifications. Choose an alert to look up the matching SD-card recording on the camera that sent it.</dd>
+                        <dt>Alert History keeps muted detections</dt>
+                        <dd>Review today’s motion and person detections even when notifications are muted. Open a Tapo event to find its matching SD-card recording.</dd>
+                    </div>
+                    <div>
+                        <dt>Camera monitoring on Android</dt>
+                        <dd>Scan for and manage cameras, watch live feeds, and receive ONVIF alerts in the background after allowing Android notifications.</dd>
                     </div>
                 </dl>
             </div>
@@ -68,55 +82,73 @@
         <section id="connect" class="wrap setup section" aria-labelledby="setup-title">
             <div>
                 <h2 id="setup-title">Connect a camera.</h2>
-                <p>Keep the Mac and camera on the same local network.</p>
+                <p>Keep your camera and the device running the app on the same local network.</p>
                 <ol class="steps">
                     <li>
-                        <h3>Create a Camera Account</h3>
-                        <p>In the Tapo mobile app, open <strong>Camera Settings → Advanced Settings → Camera Account</strong> and set up a username and password for the camera.</p>
+                        <h3>Set up a camera account</h3>
+                        <p>For Tapo, open <strong>Camera Settings → Advanced Settings → Camera Account</strong> in the Tapo mobile app. Create a camera username and password.</p>
                     </li>
                     <li>
-                        <h3>Enter the address and credentials</h3>
-                        <p>In the Mac menu, choose <strong>Manage Cameras… → Add Camera</strong>. Enter a display name, the camera’s local IPv4 address, the ONVIF port (usually <code>2020</code> on Tapo), and the Camera Account credentials.</p>
+                        <h3>Find or add the camera</h3>
+                        <p>On Mac, open <strong>Manage Cameras</strong> to scan for cameras or add one by its local IPv4 address. Select the camera type, enter its account, and use the ONVIF port or the RTSP port for EZVIZ.</p>
                     </li>
                     <li>
                         <h3>Test and save</h3>
-                        <p>Choose <strong>Test Connection</strong>, then <strong>Add Camera</strong>. Allow local network access and notifications when macOS asks. Repeat for each camera.</p>
+                        <p>Choose <strong>Test Connection</strong> before saving. Allow local network access and notifications when your device asks. Android also supports adding cameras directly.</p>
                     </li>
                 </ol>
-                <p class="setup-note">For alert playback, the camera needs an SD-card recording. The separate <strong>TP-Link sign-in password</strong> is optional during setup and was required in the SD-card download test.</p>
+                <p class="setup-note">Tapo alert playback requires an SD-card recording. Enter your separate TP-Link sign-in password if your camera requires it for playback.</p>
             </div>
-            <figure class="setup-figure">
-                <img src="mockups/manage-cameras.png" alt="Example Manage Cameras form with fields for camera address, ONVIF port, and Camera Account credentials" width="1536" height="1024" loading="lazy">
-                <figcaption>Camera setup design mock-up</figcaption>
-            </figure>
-        </section>
-
-        <section class="build" aria-labelledby="build-title">
-            <div class="wrap build-inner">
-                <div>
-                    <h2 id="build-title">Build on your Mac.</h2>
-                    <p>Use macOS 14 or later, Swift 6 from Xcode, and Python 3.11 or later. Install FFmpeg for SD-card downloads.</p>
-                    <a href="https://github.com/moronicgeek/TapoMyMac">Get the source on GitHub</a>
-                </div>
-                <div class="command-block">
-                    <p>Run from the repository root</p>
-                    <pre tabindex="0"><code>Scripts/setup-camera-runtime.sh
-Scripts/build-app.sh
-open '.build/Tapo My Mac.app'</code></pre>
-                </div>
+            <div id="sync" class="sync-panel">
+                <h2>Sync from Mac to Android.</h2>
+                <ol class="steps">
+                    <li><p>On the Mac, open <strong>Manage Cameras → Share to Android</strong> and start sharing.</p></li>
+                    <li><p>On Android, choose <strong>Sync from Mac</strong> and select your Mac.</p></li>
+                    <li><p>Enter the pairing code to import the camera settings and accounts.</p></li>
+                </ol>
+                <p>Both devices need to be on the same local network while pairing. The encrypted import updates matching cameras and keeps cameras added only on your phone.</p>
             </div>
         </section>
 
         <section id="compatibility" class="wrap section details" aria-labelledby="compatibility-title">
             <div>
                 <h2 id="compatibility-title">Camera compatibility.</h2>
-                <p>The <strong>TP-Link Tapo C320WS</strong> is the test model. The app connected and displayed Standard Live View. Separate tests received motion and person events over ONVIF and downloaded an SD-card recording.</p>
-                <p>The watcher reads the ONVIF <code>CellMotionDetector/Motion</code> and <code>PeopleDetector/People</code> topics. Alert support depends on the events each model exposes. SD-card retrieval uses a Tapo-specific integration.</p>
-                <p class="verification"><strong>Verified on a C320WS:</strong> Standard Live View played, and macOS accepted both motion and person notifications. Both appeared in Alert History. High Quality Live View and alert-to-clip playback are still being tested on the camera.</p>
+                <dl class="feature-list">
+                    <div>
+                        <dt>TP-Link Tapo</dt>
+                        <dd>Live View, motion and person alerts where supported, and SD-card playback. The C320WS has been tested with live video, detections, and recordings.</dd>
+                    </div>
+                    <div>
+                        <dt>Other ONVIF cameras</dt>
+                        <dd>Live View, motion and person events from compatible firmware, and PTZ where the camera advertises it. Alert support depends on the model and the events it exposes.</dd>
+                    </div>
+                    <div>
+                        <dt>EZVIZ</dt>
+                        <dd>Live View on compatible cameras with RTSP enabled. Movement controls are available when the camera exposes PTZ over ONVIF on port <code>80</code>.</dd>
+                    </div>
+                </dl>
             </div>
             <div>
                 <h2>Local storage.</h2>
-                <p>The app saves passwords in macOS Keychain and camera addresses and today’s alert history in local preferences. Downloaded footage goes into a temporary local cache outside the project.</p>
+                <p>Camera passwords are stored in macOS Keychain or protected by Android Keystore. The apps save camera settings and today’s alert history on the device. Downloaded footage is cached temporarily.</p>
+                <p>The apps need a local network route to the cameras for live streams, events, and recordings.</p>
+            </div>
+        </section>
+
+        <section class="build" aria-labelledby="build-title">
+            <div class="wrap build-inner">
+                <div>
+                    <h2 id="build-title">Build from source.</h2>
+                    <p>The Mac build uses Swift 6, Python 3.11 or later, and FFmpeg for SD-card downloads. The Android build uses Android SDK 36, JDK 17, and Python 3.11.</p>
+                    <p><a href="https://github.com/moronicgeek/TapoMyMac/tree/v0.1.5">Get the release source</a></p>
+                    <a href="https://github.com/moronicgeek/TapoMyMac/blob/v0.1.5/android/README.md">Android build instructions</a>
+                </div>
+                <div class="command-block">
+                    <p>Build the Mac app from the repository root</p>
+                    <pre tabindex="0"><code>Scripts/setup-camera-runtime.sh
+Scripts/build-app.sh
+open '.build/Tapo My Mac.app'</code></pre>
+                </div>
             </div>
         </section>
     </main>
@@ -124,7 +156,7 @@ open '.build/Tapo My Mac.app'</code></pre>
     <footer class="site-footer">
         <div class="wrap footer-inner">
             <span>Tapo My Mac</span>
-            <a href="https://github.com/moronicgeek/TapoMyMac">Project on GitHub</a>
+            <a href="https://github.com/moronicgeek/TapoMyMac/releases">All releases on GitHub</a>
         </div>
     </footer>
 </body>

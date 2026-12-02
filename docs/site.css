@@ -20,7 +20,6 @@ body {
 }
 
 img { display: block; max-width: 100%; height: auto; }
-figure { margin: 0; }
 p { margin: 0 0 1rem; max-width: 65ch; }
 a { color: var(--brand); text-underline-offset: .18em; }
 a:focus-visible, pre:focus-visible { outline: 3px solid #3563cc; outline-offset: 4px; }
@@ -37,7 +36,7 @@ h1 {
     font-size: clamp(3rem, 6.3vw, 5.85rem);
     font-weight: 740;
     letter-spacing: -.053em;
-    max-width: 11ch;
+    max-width: 12ch;
 }
 
 h2 {
@@ -136,17 +135,43 @@ nav a:hover, footer a:hover { text-decoration: underline; }
 
 .button:hover { background: #163e99; }
 
-.hero-figure img {
-    width: 100%;
-    border-radius: .85rem;
-    box-shadow: 0 1.2rem 2.8rem #10264b24;
+.downloads, .sync-panel {
+    background: var(--pale);
+    border: 1px solid var(--line);
+    border-radius: .65rem;
+    padding: clamp(1.25rem, 3.7vw, 2.6rem);
 }
 
-figcaption {
+.downloads h2 { font-size: clamp(1.9rem, 3vw, 2.65rem); }
+.downloads h3 { margin-top: 1.25rem; }
+
+.downloads ul {
+    list-style: none;
+    padding: 0;
+    margin: .55rem 0 0;
+}
+
+.downloads li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .25rem .9rem;
+    align-items: center;
+    border-top: 1px solid var(--line);
+}
+
+.downloads li a {
+    display: inline-block;
+    padding-block: .55rem;
+    font-weight: 690;
+}
+
+.downloads li span {
     color: var(--body);
     font-size: .875rem;
-    margin-top: .8rem;
 }
+
+.downloads p { margin: 1rem 0 0; }
 
 .features {
     background: var(--pale);
@@ -187,8 +212,8 @@ figcaption {
 .section h2, .build h2 { margin-bottom: 1.1rem; }
 .section p { color: var(--body); }
 
-.setup { grid-template-columns: 1fr 1fr; align-items: center; }
-.setup-figure img { border-radius: .65rem; border: 1px solid var(--line); }
+.setup { grid-template-columns: 1.1fr .9fr; align-items: start; }
+.sync-panel > p:last-child { margin-bottom: 0; }
 
 .steps { margin: 1.35rem 0; padding-left: 1.5rem; }
 .steps li { padding-left: .35rem; }
@@ -242,8 +267,7 @@ code {
     line-height: 1.75;
 }
 
-.details { grid-template-columns: 1.3fr .7fr; }
-.verification { border-top: 1px solid var(--line); padding-top: .85rem; }
+.details { grid-template-columns: 1.3fr .7fr; border-top: 1px solid var(--line); }
 .site-footer { border-top: 1px solid var(--line); }
 
 @media (max-width: 48rem) {
