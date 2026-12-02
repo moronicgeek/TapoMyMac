@@ -60,6 +60,8 @@ final class CameraWorker {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        // A camera helper can exit just before the app writes a command.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try process.run()
         do {
             try input.fileHandleForWriting.write(contentsOf: data)
@@ -105,12 +107,18 @@ final class CameraWorker {
         }
     }
 
+    func send(_ fields: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: fields) + Data([10])
+        try input.fileHandleForWriting.write(contentsOf: data)
+    }
+
     func stop() {
         guard !stopping else { return }
         stopping = true
         try? input.fileHandleForWriting.close()
         let child = process
-        let grace = action == "watch" ? 15.0 : 1.0
+        // Give PTZ time to finish a bounded movement and send Stop.
+        let grace = ["watch": 15.0, "ptz": 10.0][action] ?? 1.0
         DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
             guard child.isRunning else { return }
             child.terminate()

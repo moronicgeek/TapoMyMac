@@ -15,11 +15,24 @@ enum Detection: String, Codable, CaseIterable {
 
 struct Camera: Codable, Identifiable, Equatable {
     enum Kind: String, Codable, CaseIterable, Identifiable {
-        case tapo, onvif
+        case tapo, onvif, ezviz
 
         var id: Self { self }
-        var title: String { self == .tapo ? "TP-Link Tapo" : "Other ONVIF camera" }
-        var defaultPort: Int { self == .tapo ? 2020 : 80 }
+        var title: String {
+            switch self {
+            case .tapo: "TP-Link Tapo"
+            case .onvif: "Other ONVIF camera"
+            case .ezviz: "EZVIZ (RTSP)"
+            }
+        }
+
+        var defaultPort: Int {
+            switch self {
+            case .tapo: 2020
+            case .onvif: 80
+            case .ezviz: 554
+            }
+        }
     }
 
     var id = UUID()
@@ -100,6 +113,7 @@ struct HelperMessage: Decodable {
     let port: Int?
     let name: String?
     let cameraKind: Camera.Kind?
+    let ptzDirections: [PTZDirection]?
 }
 
 enum Keychain {

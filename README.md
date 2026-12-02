@@ -1,8 +1,8 @@
 # Tapo My Mac
 
-Tapo My Mac is a native macOS menu bar app for watching one or more TP-Link Tapo C320WS cameras while your Mac is awake and can reach them on your home network. Open the menu to check camera activity, open a live feed, mute an individual camera, or mute all notifications. Motion and person notifications have separate controls.
+Tapo My Mac is a native macOS menu bar app for watching one or more TP-Link Tapo C320WS cameras while your Mac is awake and can reach them on your home network. Open the menu to check camera activity or mute all notifications. Open a camera’s submenu for its live feed and mute control. Motion and person notifications have separate controls.
 
-Click an alert or an entry in today’s Alert History to look up the SD-card recording that covers the event time. The app waits and retries if the camera is still saving the clip.
+Alert History records today’s detections even when notifications are muted. Click an alert or a history entry to look up the SD-card recording that covers the event time. The app waits and retries if the camera is still saving the clip.
 
 ## Project status
 
@@ -18,6 +18,10 @@ In **Manage Cameras**, scan the local network or choose **Add Camera**, then sel
 Live View asks the camera for its RTSP stream and uses the highest or lowest resolution profile for its first video source. Opening a notification for a generic ONVIF camera takes you to Live View. SD-card clip retrieval uses Tapo's recording interface.
 
 The event parser recognizes a second Tapo person topic, standard ONVIF motion alarms, Axis VMD3 motion, and Reolink person events. These mappings have fixture coverage. Physical camera testing in this app has verified the Tapo C320WS. Event delivery on other models depends on firmware and which topics the camera sends through ONVIF PullPoint.
+
+## EZVIZ Live View
+
+With RTSP enabled on a compatible EZVIZ camera, choose **EZVIZ (RTSP)** in **Manage Cameras** and enter its local address, RTSP port, and device account. **Test Connection** decodes a video frame before you save. Live View and All Cameras show movement controls when the camera advertises PTZ through ONVIF on port 80.
 
 ## Install from a release
 
@@ -63,7 +67,7 @@ The script writes a ZIP and SHA-256 checksum to `.build/release` for the archite
 
 ### Sign and notarize in GitHub Actions
 
-Pull requests and manual runs of the **macOS release** workflow build and test ad-hoc archives for both Mac architectures without uploading them. To create a draft GitHub release with Apple-notarized archives, push a `vX.Y.Z` tag after configuring these GitHub Actions repository secrets and completing the redistribution review below.
+Pull requests and manual runs of the **macOS and Android release** workflow test ad-hoc archives for both Mac architectures and build the Android release variant. Pushing a `vX.Y.Z` tag builds Apple-notarized archives and an Android release APK. The workflow opens a draft GitHub release and makes the unsigned APK available to the release maintainer for local signing. After configuring these GitHub Actions repository secrets and completing the redistribution review below, see the [Android signing instructions](android/README.md#sign-a-github-release-build) for the last step.
 
 Export the **Developer ID Application** identity from Keychain Access as a password-protected PKCS#12 file. Use an [App Store Connect team API key](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api) for notarization. Add the values under **Settings → Secrets and variables → Actions** in the repository. Keep the credential files outside the checkout. [GitHub's signing setup](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
 
@@ -86,3 +90,7 @@ Before creating a release tag, complete the [third-party redistribution review](
 Live events use the separate Tapo Camera Account under **Camera Settings → Advanced Settings → Camera Account**. Clip playback also requires a recording on the camera’s SD card. The playback test needed the separate TP-Link sign-in password to download the clip.
 
 Passwords are stored in macOS Keychain. Camera names, addresses, and today’s alert details are stored in local preferences. The app temporarily caches downloaded footage outside the project while it plays. Credentials, private network details, and footage stay out of version control.
+
+## Android companion
+
+The [Android project](android/) supports Tapo, other ONVIF, and EZVIZ cameras. To import the Mac's cameras over your local network, open **Manage Cameras → Share to Android**, start sharing, then choose **Sync from Mac** on the phone. See the [Android build and setup instructions](android/README.md).

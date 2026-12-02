@@ -1,4 +1,4 @@
-name: macOS release
+name: macOS and Android release
 
 on:
   pull_request:
@@ -9,6 +9,7 @@ on:
       - Sources/**
       - Support/**
       - Tests/**
+      - android/**
   push:
     tags:
       - "v*"
@@ -119,10 +120,57 @@ jobs:
             .build/release/*-source.tar.gz*
           if-no-files-found: error
 
+  android:
+    name: Build Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build and test the Android release
+        working-directory: android
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Release tags must use vX.Y.Z."
+              exit 1
+            fi
+            export TAPO_RELEASE_VERSION="${GITHUB_REF_NAME#v}"
+            export TAPO_BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          fi
+          ./gradlew --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - name: Prepare the unsigned Android APK and source
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p .build/release-android
+          name="TapoMyMac-${GITHUB_REF_NAME}-android"
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk ".build/release-android/$name-unsigned.apk"
+          git archive --format=tar.gz --prefix=TapoMyMac/ HEAD > ".build/release-android/$name-source.tar.gz"
+          cd .build/release-android
+          sha256sum "$name-unsigned.apk" > "$name-unsigned.apk.sha256"
+          sha256sum "$name-source.tar.gz" > "$name-source.tar.gz.sha256"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          name: android-release
+          path: .build/release-android/*
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Create draft GitHub release
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -132,10 +180,17 @@ jobs:
           pattern: macos-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: android-release
+          path: android-release
       - name: Verify checksums and create the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          android_source="TapoMyMac-${GITHUB_REF_NAME}-android-source.tar.gz"
+          (cd android-release && sha256sum -c "$android_source.sha256")
+          cp "android-release/$android_source" "android-release/$android_source.sha256" release/
           cd release
           arm="TapoMyMac-${GITHUB_REF_NAME}-macos-arm64.zip"
           intel="TapoMyMac-${GITHUB_REF_NAME}-macos-x86_64.zip"
@@ -144,5 +199,6 @@ jobs:
           sha256sum -c "$arm.sha256" "$intel.sha256" "$arm_source.sha256" "$intel_source.sha256"
           gh release create "$GITHUB_REF_NAME" "$arm" "$arm.sha256" "$intel" "$intel.sha256" \
             "$arm_source" "$arm_source.sha256" "$intel_source" "$intel_source.sha256" \
+            "$android_source" "$android_source.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft \
-            --notes "Requires macOS 14 or later. Unzip the installer for your Mac and move Tapo My Mac to Applications. The matching source archives and checksums are included below."
+            --notes "macOS requires macOS 14 or later. Unzip the installer for your Mac and move Tapo My Mac to Applications. Android requires Android 8.0 or later. Source archives and checksums are included below."

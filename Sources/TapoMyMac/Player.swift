@@ -17,6 +17,7 @@ final class Playback: ObservableObject {
     @Published private(set) var liveCamera: Camera?
     @Published private(set) var liveQuality = LiveQuality.high
     @Published private(set) var liveResolution = ""
+    let ptz = CameraPTZ()
     private var worker: CameraWorker?
     private var token: UUID?
     private var folder: URL?
@@ -40,6 +41,7 @@ final class Playback: ObservableObject {
                 fields["eventTime"] = alert.time.timeIntervalSince1970
             } else {
                 fields["quality"] = quality.rawValue
+                ptz.start(camera: camera, credentials: credentials)
             }
             let directory = folder
             worker = try CameraWorker(
@@ -84,6 +86,7 @@ final class Playback: ObservableObject {
 
     func stop() {
         token = nil
+        ptz.stop()
         switchingQuality = false
         openingRecording = false
         worker?.stop()
@@ -201,6 +204,9 @@ struct PlaybackWindow: View {
                 .padding(.vertical, 8)
             }
             PlaybackSurface(playback: playback)
+            if playback.liveCamera != nil {
+                CameraPTZControls(ptz: playback.ptz)
+            }
         }
         .frame(minWidth: 560, minHeight: 340)
         .onDisappear { playback.stop() }

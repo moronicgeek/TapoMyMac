@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application' version '8.12.0'
+    id 'com.chaquo.python' version '17.2.0'
+}
+
+android {
+    namespace 'com.tapomymac.android'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.tapomymac.android'
+        minSdk 26
+        targetSdk 36
+        versionCode (providers.environmentVariable('TAPO_BUILD_NUMBER').orElse('1').get() as int)
+        versionName providers.environmentVariable('TAPO_RELEASE_VERSION').orElse('0.1.0').get()
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.11'
+        pip {
+            install 'onvif-python==0.4.7'
+            install 'python-kasa==0.13.0'
+            install 'pytapo==3.4.43'
+        }
+    }
+    sourceSets {
+        main {
+            srcDir '../../Support'
+            include '*.py'
+        }
+    }
+}
+
+dependencies {
+    implementation 'org.videolan.android:libvlc-all:3.6.5'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20180813'
+}
