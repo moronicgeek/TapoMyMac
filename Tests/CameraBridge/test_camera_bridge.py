@@ -1,6 +1,7 @@
 import asyncio
 import base64
 from contextlib import nullcontext
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -17,6 +18,22 @@ from Support import camera_bridge as bridge
 
 
 class CameraBridgeTests(unittest.TestCase):
+    def test_ezviz_uses_the_selected_rtsp_port_and_quality(self):
+        import av
+
+        frame = av.VideoFrame(512, 288, "yuv420p")
+        stream = SimpleNamespace(streams=SimpleNamespace(video=[None]), decode=lambda _: iter([frame]))
+        request = {
+            "host": "192.0.2.1", "port": 8554, "username": "admin",
+            "password": "fixture", "cameraKind": "ezviz",
+        }
+        for quality, channel in [("high", "101"), ("standard", "102")]:
+            with self.subTest(quality=quality), patch("av.open", return_value=nullcontext(stream)) as opened, \
+                 patch.object(bridge, "send") as send:
+                bridge.live_view({**request, "quality": quality}, test=True)
+            self.assertEqual(opened.call_args.args[0], f"rtsp://admin:fixture@192.0.2.1:8554/Streaming/Channels/{channel}")
+            send.assert_called_once_with("status", message="Live stream connected · 512 × 288")
+
     def test_onvif_quality_uses_the_camera_profiles_for_the_same_source(self):
         def profile(token, width, height, source):
             return SimpleNamespace(
@@ -60,6 +77,96 @@ class CameraBridgeTests(unittest.TestCase):
             bridge.live_view(request)
         media2.GetStreamUri.assert_called_once_with(Protocol="RTSP", ProfileToken="video")
         self.assertEqual(playback.call_args.args[0], "rtsp://a%40b:x%3Ay@127.0.0.1:8554/live?channel=1")
+
+    def test_ezviz_ptz_uses_onvif_port_and_advertises_pan_tilt(self):
+        request = {
+            "host": "192.0.2.1", "port": 8554, "username": "admin",
+            "password": "fixture", "cameraKind": "ezviz",
+        }
+        camera = Mock()
+        camera.media.return_value.GetProfiles.return_value = [SimpleNamespace(
+            token="video",
+            VideoEncoderConfiguration=SimpleNamespace(Resolution=SimpleNamespace(Width=640, Height=360)),
+            PTZConfiguration=SimpleNamespace(token="ptz"),
+        )]
+        bounds = SimpleNamespace(Min=-1, Max=1)
+        space = SimpleNamespace(URI="TranslationGenericSpace", XRange=bounds, YRange=bounds)
+        camera.ptz.return_value.GetConfigurationOptions.return_value = SimpleNamespace(
+            Spaces=SimpleNamespace(RelativePanTiltTranslationSpace=[space]),
+        )
+
+        def connect(host, port, username, password, **options):
+            if port != 80:
+                raise ConnectionRefusedError
+            return camera
+
+        with patch("onvif.ONVIFClient", side_effect=connect), patch.object(bridge, "send") as send, \
+             patch.object(bridge.sys, "stdin", SimpleNamespace(buffer=BytesIO())):
+            bridge.onvif_ptz(request)
+        send.assert_called_once_with("ptzCapabilities", ptzDirections=["left", "up", "down", "right"])
+
+    def test_ezviz_connection_reports_ptz_failures_separately_from_video(self):
+        request = {"cameraKind": "ezviz"}
+        for outcome, expected in [
+            (ConnectionRefusedError("Connection refused"), "PTZ: The camera refused the ONVIF connection on port 80."),
+            (ONVIFOperationException("GetProfiles", Fault("NotAuthorized")), "PTZ: ONVIF rejected the camera account."),
+            (None, "PTZ: The camera reported no supported ONVIF movement controls."),
+        ]:
+            with self.subTest(outcome=outcome), patch.object(bridge, "live_view", return_value=True) as live, \
+                 patch.object(bridge, "find_onvif_ptz", side_effect=[outcome]) as probe, \
+                 patch.object(bridge, "send") as send:
+                bridge.test_ezviz_connection(request)
+            live.assert_called_once_with(request, test=True)
+            probe.assert_called_once_with(request)
+            send.assert_called_once_with("ptzStatus", message=expected)
+
+    def test_ptz_only_controls_the_stream_source_and_advertised_directions(self):
+        def profile(token, source, config=None):
+            return SimpleNamespace(
+                token=token,
+                VideoSourceConfiguration=SimpleNamespace(SourceToken=source),
+                VideoEncoderConfiguration=SimpleNamespace(Resolution=SimpleNamespace(Width=640, Height=360)),
+                PTZConfiguration=SimpleNamespace(token=config),
+            )
+
+        camera = Mock()
+        camera.media.return_value.GetProfiles.return_value = [
+            profile("standard", "first"), profile("other", "second", "other-ptz"),
+        ]
+        request = {"host": "127.0.0.1", "port": 2020, "username": "fixture", "password": "fixture"}
+        with patch("onvif.ONVIFClient", return_value=camera), patch.object(bridge, "send") as send:
+            bridge.onvif_ptz(request)
+        send.assert_not_called()
+        camera.ptz.assert_not_called()
+
+        camera.media.return_value.GetProfiles.return_value.append(profile("high", "first", "first-ptz"))
+        ptz = camera.ptz.return_value
+        pan = SimpleNamespace(URI="TranslationGenericSpace",
+                              XRange=SimpleNamespace(Min=-1, Max=1), YRange=SimpleNamespace(Min=0, Max=0))
+        zoom = SimpleNamespace(URI="VelocityGenericSpace", XRange=SimpleNamespace(Min=-1, Max=1))
+        ptz.GetConfigurationOptions.return_value = SimpleNamespace(
+            Spaces=SimpleNamespace(RelativePanTiltTranslationSpace=[pan], ContinuousZoomVelocitySpace=[zoom]),
+            PTZTimeout=SimpleNamespace(Min=timedelta(seconds=1), Max=timedelta(seconds=10)),
+        )
+        commands = BytesIO(b'{"direction":"left"}\n{"direction":"up"}\n{"direction":"zoomIn"}\n')
+        with patch("onvif.ONVIFClient", return_value=camera), patch.object(bridge, "send") as send, \
+             patch.object(bridge.sys, "stdin", SimpleNamespace(buffer=commands)), \
+             patch.object(bridge.time, "sleep") as sleep:
+            bridge.onvif_ptz(request)
+        ptz.GetConfigurationOptions.assert_called_once_with(ConfigurationToken="first-ptz")
+        self.assertEqual(send.call_args_list, [
+            call("ptzCapabilities", ptzDirections=["left", "right", "zoomOut", "zoomIn"]),
+            call("ptzComplete"),
+            call("ptzError", message="This movement is unavailable on this camera."),
+            call("ptzComplete"),
+        ])
+        self.assertEqual(ptz.method_calls[1:], [
+            call.RelativeMove(ProfileToken="high", Translation={"PanTilt": {"x": -0.1, "y": 0, "space": pan.URI}}),
+            call.ContinuousMove(ProfileToken="high", Velocity={"Zoom": {"x": 0.5, "space": zoom.URI}},
+                                Timeout=timedelta(seconds=1)),
+            call.Stop(ProfileToken="high", PanTilt=False, Zoom=True),
+        ])
+        sleep.assert_called_once_with(0.35)
 
     def test_network_discovery_merges_tapo_and_onvif_results(self):
         async def tapo_scan(*, discovery_timeout, on_discovered_raw):

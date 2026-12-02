@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
-from datetime import datetime, timezone
+from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,6 +17,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 OUTPUT = sys.stdout
 STOP = threading.Event()
+WORKER = ContextVar("camera_worker", default=None)
 TOPICS = {
     "RuleEngine/CellMotionDetector/Motion": ("motion", "IsMotion"),
     "RuleEngine/PeopleDetector/People": ("person", "IsPeople"),
@@ -26,7 +29,17 @@ TOPICS = {
 
 
 def send(kind, **fields):
-    print(json.dumps({"kind": kind, **fields}), file=OUTPUT, flush=True)
+    worker = WORKER.get()
+    message = json.dumps({"kind": kind, **fields})
+    if worker is None:
+        print(message, file=OUTPUT, flush=True)
+    else:
+        worker[1](message)
+
+
+def stop_signal():
+    worker = WORKER.get()
+    return STOP if worker is None else worker[0]
 
 
 def wait_for_close():
@@ -166,7 +179,7 @@ def watch(request, test=False):
 
     backoff = 1
     explicit_lease = True
-    while not STOP.is_set():
+    while not stop_signal().is_set():
         manager = None
         connected = False
         stage = "connect to the ONVIF device"
@@ -196,7 +209,7 @@ def watch(request, test=False):
             manager, pullpoint = subscription_clients(camera, reference, request["host"], request["port"])
             deadline = lease_deadline(reference)
             active_sources = {}
-            while not STOP.is_set():
+            while not stop_signal().is_set():
                 if explicit_lease and time.monotonic() >= deadline:
                     try:
                         stage = "renew the ONVIF event subscription"
@@ -212,12 +225,12 @@ def watch(request, test=False):
                     send("status", message="Connected")
                     connected = True
                     backoff = 1
-                if test or STOP.is_set():
+                if test or stop_signal().is_set():
                     return
                 emit_events(reply, parser, active_sources)
-                STOP.wait(max(0, 0.25 - (time.monotonic() - before)))
+                stop_signal().wait(max(0, 0.25 - (time.monotonic() - before)))
         except Exception as error:
-            if STOP.is_set():
+            if stop_signal().is_set():
                 return
             if (
                 explicit_lease and not connected
@@ -243,7 +256,7 @@ def watch(request, test=False):
                     manager.Unsubscribe()
                 except Exception:
                     pass
-        STOP.wait(backoff)
+        stop_signal().wait(backoff)
         backoff = min(backoff * 2, 30)
 
 
@@ -290,11 +303,11 @@ def matching_interval(entries, event):
 
 async def transfer_recording(downloader):
     async for _ in downloader.download():
-        if STOP.is_set():
+        if stop_signal().is_set():
             return
 
 
-def download_clip(request):
+def download_clip(request, *, transfer=None):
     from pytapo import Tapo
     from pytapo.media_stream.downloader import Downloader
 
@@ -307,7 +320,7 @@ def download_clip(request):
     correction = camera.getTimeCorrection() or 0
     event = request["eventTime"] - correction
     deadline = time.monotonic() + 150
-    while not STOP.is_set():
+    while not stop_signal().is_set():
         interval = matching_interval(find_recordings(camera, event), event)
         if interval is not None and interval[1] < time.time() - correction - Downloader.FRESH_RECORDING_TIME_SECONDS:
             break
@@ -315,23 +328,54 @@ def download_clip(request):
             send("error", message="No finished SD-card recording matches this alert.")
             return
         send("status", message="Waiting for recording…")
-        STOP.wait(4)
-    if STOP.is_set():
+        stop_signal().wait(4)
+    if stop_signal().is_set():
         return
     folder = Path(request["output"])
-    downloader = Downloader(
-        camera, *interval, correction, str(folder), padding=0,
-        overwriteFiles=False, window_size=50, fileName="recording.mp4", stall_timeout=30,
-    )
     send("status", message="Downloading recording…")
-    asyncio.run(transfer_recording(downloader))
-    if STOP.is_set():
+    if transfer is None:
+        downloader = Downloader(
+            camera, *interval, correction, str(folder), padding=0,
+            overwriteFiles=False, window_size=50, fileName="recording.mp4", stall_timeout=30,
+        )
+        asyncio.run(transfer_recording(downloader))
+        clips = list(folder.glob("*.mp4"))
+    else:
+        clips = asyncio.run(transfer(camera, *interval, folder))
+    if stop_signal().is_set():
         return
-    clips = list(folder.glob("*.mp4"))
     if len(clips) != 1 or clips[0].stat().st_size == 0:
         send("error", message="The camera did not return a playable clip.")
     else:
         send("clip", message=clips[0].name)
+
+
+def onvif_video_profiles(service, media2, ptz=False):
+    if media2:
+        types = ["VideoSource", "VideoEncoder"] + (["PTZ"] if ptz else [])
+        profiles = service.GetProfiles(Type=types)
+    else:
+        profiles = service.GetProfiles()
+    video = []
+    for profile in profiles or []:
+        if media2:
+            config = getattr(profile, "Configurations", None)
+            encoder = getattr(config, "VideoEncoder", None)
+            source = getattr(config, "VideoSource", None)
+            ptz_config = getattr(config, "PTZ", None)
+        else:
+            encoder = getattr(profile, "VideoEncoderConfiguration", None)
+            source = getattr(profile, "VideoSourceConfiguration", None)
+            ptz_config = getattr(profile, "PTZConfiguration", None)
+        resolution = getattr(encoder, "Resolution", None)
+        if getattr(profile, "token", None) and resolution:
+            video.append((resolution.Width * resolution.Height,
+                          getattr(source, "SourceToken", None), profile.token, ptz_config))
+    if not video:
+        return []
+    # Quality and PTZ must address the same video source on multi-channel devices.
+    first_source = video[0][1]
+    return [item for item in video if item[1] == first_source]
 
 
 def onvif_stream_uri(request, high_quality):
@@ -341,32 +385,12 @@ def onvif_stream_uri(request, high_quality):
                          request["password"], timeout=8, cache=CacheMode.MEM)
     for media2 in (False, True):
         try:
-            if media2:
-                service = camera.media2()
-                profiles = service.GetProfiles(Type=["VideoSource", "VideoEncoder"])
-            else:
-                service = camera.media()
-                profiles = service.GetProfiles()
-            video = []
-            for profile in profiles or []:
-                if media2:
-                    config = getattr(profile, "Configurations", None)
-                    encoder = getattr(config, "VideoEncoder", None)
-                    source = getattr(config, "VideoSource", None)
-                else:
-                    encoder = getattr(profile, "VideoEncoderConfiguration", None)
-                    source = getattr(profile, "VideoSourceConfiguration", None)
-                resolution = getattr(encoder, "Resolution", None)
-                if getattr(profile, "token", None) and resolution:
-                    video.append((resolution.Width * resolution.Height,
-                                  getattr(source, "SourceToken", None), profile.token))
+            service = camera.media2() if media2 else camera.media()
+            video = onvif_video_profiles(service, media2)
             if not video:
                 continue
-            # Keep quality changes on the same video source on multi-channel devices.
-            first_source = video[0][1]
-            candidates = [item for item in video if item[1] == first_source]
             select = max if high_quality else min
-            token = select(candidates, key=lambda item: item[0])[2]
+            token = select(video, key=lambda item: item[0])[2]
             if media2:
                 return service.GetStreamUri(Protocol="RTSP", ProfileToken=token)
             return service.GetStreamUri(
@@ -379,8 +403,132 @@ def onvif_stream_uri(request, high_quality):
     raise ValueError("No ONVIF video profiles")
 
 
-def live_view(request):
-    import av
+PTZ_DIRECTIONS = {
+    "left": ("PanTilt", "x", -1), "up": ("PanTilt", "y", 1),
+    "down": ("PanTilt", "y", -1), "right": ("PanTilt", "x", 1),
+    "zoomOut": ("Zoom", "x", -1), "zoomIn": ("Zoom", "x", 1),
+}
+PTZ_PULSE = timedelta(milliseconds=350)
+
+
+def ptz_moves(options):
+    moves = {}
+    for operation, space_kind, fraction in (
+        ("relative", "Relative{}TranslationSpace", 0.1),
+        ("continuous", "Continuous{}VelocitySpace", 0.5),
+    ):
+        for direction, (component, axis, sign) in PTZ_DIRECTIONS.items():
+            if direction in moves:
+                continue
+            spaces = getattr(options.Spaces, space_kind.format(component), None) or []
+            # Prefer the normalized ONVIF space over vendor-specific units.
+            for space in sorted(spaces, key=lambda space: not space.URI.endswith("GenericSpace")):
+                axes = {"x": space.XRange}
+                if component == "PanTilt":
+                    axes["y"] = space.YRange
+                if not all(bounds.Min <= 0 <= bounds.Max for bounds in axes.values()):
+                    continue
+                limit = axes[axis].Max if sign > 0 else axes[axis].Min
+                if limit == 0 or not math.isfinite(limit):
+                    continue
+                vector = dict.fromkeys(axes, 0)
+                vector[axis] = limit * fraction
+                vector["space"] = space.URI
+                moves[direction] = (operation, {component: vector})
+                break
+    return moves
+
+
+def find_onvif_ptz(request):
+    from onvif import CacheMode, ONVIFClient, ONVIFOperationException
+
+    # EZVIZ camera settings store the RTSP port. Its ONVIF service uses port 80.
+    port = 80 if request.get("cameraKind") == "ezviz" else request["port"]
+    camera = ONVIFClient(request["host"], port, request["username"],
+                         request["password"], timeout=4, cache=CacheMode.MEM)
+    for media2 in (False, True):
+        try:
+            service = camera.media2() if media2 else camera.media()
+            profiles = onvif_video_profiles(service, media2, ptz=True)
+        except ONVIFOperationException as error:
+            if media2 or authorization_failed(error) or local_network_failed(error):
+                raise
+            continue
+        if profiles:
+            break
+    for _, _, profile_token, config in profiles:
+        if not getattr(config, "token", None):
+            continue
+        ptz = camera.ptz()
+        options = ptz.GetConfigurationOptions(ConfigurationToken=config.token)
+        moves = ptz_moves(options)
+        if moves:
+            return ptz, profile_token, options, moves
+    return None
+
+
+def perform_ptz_move(capabilities, direction):
+    ptz, profile_token, options, moves = capabilities
+    operation, vector = moves[direction]
+    if operation == "relative":
+        ptz.RelativeMove(ProfileToken=profile_token, Translation=vector)
+        return
+    timeout = getattr(options, "PTZTimeout", None)
+    duration = max(timeout.Min, min(PTZ_PULSE, timeout.Max)) if timeout else PTZ_PULSE
+    try:
+        ptz.ContinuousMove(ProfileToken=profile_token, Velocity=vector, Timeout=duration)
+        time.sleep(min(PTZ_PULSE, duration).total_seconds())
+    finally:
+        ptz.Stop(ProfileToken=profile_token, PanTilt="PanTilt" in vector, Zoom="Zoom" in vector)
+
+
+def onvif_ptz(request):
+    from onvif import ONVIFOperationException
+
+    capabilities = find_onvif_ptz(request)
+    if capabilities is None:
+        return
+    moves = capabilities[3]
+    send("ptzCapabilities", ptzDirections=list(moves))
+    for line in sys.stdin.buffer:
+        direction = json.loads(line).get("direction")
+        if direction not in moves:
+            send("ptzError", message="This movement is unavailable on this camera.")
+            continue
+        try:
+            perform_ptz_move(capabilities, direction)
+        except ONVIFOperationException:
+            send("ptzError", message="The camera did not complete the PTZ command.")
+        else:
+            send("ptzComplete")
+
+
+def test_ezviz_connection(request):
+    if not live_view(request, test=True) or stop_signal().is_set():
+        return
+    try:
+        capabilities = find_onvif_ptz(request)
+    except Exception as error:
+        if authorization_failed(error):
+            result = "ONVIF rejected the camera account."
+        elif "connection refused" in str(error).lower():
+            result = "The camera refused the ONVIF connection on port 80."
+        elif local_network_failed(error):
+            result = "The local network could not reach the ONVIF service."
+        elif isinstance(error, ModuleNotFoundError):
+            result = "ONVIF dependencies are missing."
+        else:
+            result = f"Could not check the ONVIF service on port 80 ({safe_failure_detail(error)})."
+    else:
+        result = (
+            "ONVIF movement controls are available." if capabilities
+            else "The camera reported no supported ONVIF movement controls."
+        )
+    if not stop_signal().is_set():
+        send("ptzStatus", message=f"PTZ: {result}")
+
+
+def live_stream_url(request):
     user = quote(request["username"], safe="")
     password = quote(request["password"], safe="")
     host = request["host"]
@@ -396,16 +544,30 @@ def live_view(request):
         if uri.port is not None:
             authority += f":{uri.port}"
         url = urlunsplit((uri.scheme, authority, uri.path, uri.query, ""))
+    elif request.get("cameraKind") == "ezviz":
+        channel = "101" if high_quality else "102"
+        port = request.get("port", 554)
+        url = f"rtsp://{user}:{password}@{host}:{port}/Streaming/Channels/{channel}"
     else:
         stream_name = "stream1" if high_quality else "stream2"
         url = f"rtsp://{user}:{password}@{host}:554/{stream_name}"
+    return url
+
+
+def live_view(request, test=False):
+    import av
+    high_quality = request.get("quality", "high") == "high"
+    url = live_stream_url(request)
     with av.open(url, options={"rtsp_transport": "tcp"}, timeout=(6, 8)) as input_stream:
         stream = input_stream.streams.video[0]
         encoder = None
         previous = 0
         for frame in input_stream.decode(stream):
-            if STOP.is_set():
+            if stop_signal().is_set():
                 break
+            if test:
+                send("status", message=f"Live stream connected · {frame.width} × {frame.height}")
+                return True
             now = time.monotonic()
             if now - previous < 0.08:
                 continue
@@ -422,6 +584,8 @@ def live_view(request):
             frame.pts = None
             for packet in encoder.encode(frame):
                 send("frame", frame=base64.b64encode(bytes(packet)).decode("ascii"))
+        if test and not stop_signal().is_set():
+            send("error", message="The camera opened the stream but did not return video.")
 
 
 async def discover_cameras():
@@ -452,7 +616,7 @@ async def discover_cameras():
         return_exceptions=True,
     )
     for device in onvif if isinstance(onvif, list) else []:
-        if STOP.is_set():
+        if stop_signal().is_set():
             return
         try:
             address = IPv4Address(device["host"])
@@ -474,33 +638,43 @@ async def discover_cameras():
         send("camera", host=str(address), port=port, name=cameras[endpoint], cameraKind="onvif")
     if isinstance(tapo, Exception) and isinstance(onvif, Exception):
         raise tapo
-    if not STOP.is_set():
+    if not stop_signal().is_set():
         send("discoveryComplete")
 
 
 def main():
     request = json.loads(sys.stdin.buffer.readline())
-    threading.Thread(target=wait_for_close, daemon=True).start()
-    sys.stdout = open(os.devnull, "w")
     action = request["action"]
+    if action != "ptz":
+        threading.Thread(target=wait_for_close, daemon=True).start()
+    sys.stdout = open(os.devnull, "w")
     try:
-        if action in {"watch", "test"}:
+        if action == "test" and request.get("cameraKind") == "ezviz":
+            test_ezviz_connection(request)
+        elif action in {"watch", "test"}:
             watch(request, test=action == "test")
         elif action == "clip":
             download_clip(request)
         elif action == "live":
             live_view(request)
+        elif action == "ptz":
+            onvif_ptz(request)
         elif action == "discover":
             asyncio.run(discover_cameras())
     except ModuleNotFoundError:
         send("error", message="Camera helper dependencies are missing. Run the setup script.")
     except Exception as error:
-        if not STOP.is_set():
+        if not stop_signal().is_set():
             unauthorized = "401" in str(error) or "unauthorized" in str(error).lower()
             if action == "clip":
                 message = (
                     "Playback authorization failed. Check the separate TP-Link sign-in password."
                     if unauthorized else "Could not retrieve this camera’s SD-card recording."
+                )
+            elif request.get("cameraKind") == "ezviz" and action in {"live", "test"}:
+                message = (
+                    "Camera login failed. Check the local EZVIZ camera username and password."
+                    if unauthorized else "Could not play the EZVIZ stream. Check that RTSP is enabled on the camera."
                 )
             elif action == "live":
                 message = "Could not open the live stream. Check the Camera Account and camera connection."

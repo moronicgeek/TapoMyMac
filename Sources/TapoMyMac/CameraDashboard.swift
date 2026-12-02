@@ -11,7 +11,8 @@ final class CameraDashboard: ObservableObject {
         }
         for camera in cameras {
             if let preview = previews[camera.id] {
-                if preview.liveCamera?.host != camera.host {
+                if preview.liveCamera?.host != camera.host || preview.liveCamera?.port != camera.port
+                    || preview.liveCamera?.kind != camera.kind {
                     preview.open(camera: camera, alert: nil, quality: .high)
                 }
             } else {
@@ -88,6 +89,7 @@ private struct CameraPreviewTile: View {
             PlaybackSurface(playback: playback)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+            CameraPTZControls(ptz: playback.ptz)
         }
     }
 }

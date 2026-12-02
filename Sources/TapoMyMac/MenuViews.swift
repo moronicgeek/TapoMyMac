@@ -1,154 +1,9 @@
 import Darwin
 import Network
-import ServiceManagement
 import SwiftUI
 
 extension Detection {
     var tint: Color { self == .person ? .red : Color(red: 0.72, green: 0.49, blue: 0) }
-}
-
-@MainActor
-final class LaunchAtLogin: ObservableObject {
-    private let service = SMAppService.mainApp
-    @Published private(set) var status = SMAppService.Status.notRegistered
-    @Published private(set) var errorMessage: String?
-
-    var registered: Bool {
-        status == .enabled || status == .requiresApproval
-    }
-
-    func refresh() {
-        status = service.status
-    }
-
-    func setRegistered(_ enabled: Bool) {
-        refresh()
-        guard enabled != registered else { return }
-        errorMessage = nil
-        do {
-            if enabled {
-                try service.register()
-            } else {
-                try service.unregister()
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-        refresh()
-    }
-}
-
-struct MenuPanel: View {
-    static let width: CGFloat = 354
-
-    @ObservedObject var watcher: Watcher
-    @ObservedObject var loginItem: LaunchAtLogin
-    let showCameras: () -> Void
-    let showDashboard: () -> Void
-    let showHistory: () -> Void
-    let showLive: (Camera) -> Void
-    let showClip: (CameraAlert) -> Void
-    let quit: () -> Void
-
-    private let visibleCameraLimit = 5
-    private let cameraRowHeight: CGFloat = 40
-    private let cameraRowSpacing: CGFloat = 6
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("Tapo My Mac").font(.headline)
-            Divider()
-            Toggle("Mute All Notifications", isOn: $watcher.globalMute)
-            Divider()
-            Text("Cameras").font(.caption).foregroundStyle(.secondary)
-            if watcher.cameras.isEmpty {
-                Text("Add a camera to start watching.").foregroundStyle(.secondary)
-            } else if watcher.cameras.count > visibleCameraLimit {
-                ScrollView {
-                    cameraRows
-                }
-                .frame(height: CGFloat(visibleCameraLimit) * (cameraRowHeight + cameraRowSpacing) - cameraRowSpacing)
-            } else {
-                cameraRows
-            }
-            Divider()
-            Toggle("Motion Notifications", isOn: $watcher.motionAlerts)
-            Toggle("Person Notifications", isOn: $watcher.personAlerts)
-            Divider()
-            menuButton("All Cameras…", action: showDashboard)
-            menuButton("Alert History…", action: showHistory)
-            menuButton("Manage Cameras…", action: showCameras)
-            Toggle("Launch at Login", isOn: Binding(
-                get: { loginItem.registered },
-                set: { loginItem.setRegistered($0) }
-            ))
-            if loginItem.status == .requiresApproval {
-                menuButton("Approve in Login Items…", action: SMAppService.openSystemSettingsLoginItems)
-            }
-            if let error = loginItem.errorMessage {
-                Text(error).font(.caption).foregroundStyle(.secondary)
-            }
-            menuButton("Quit Tapo My Mac", action: quit)
-        }
-        .toggleStyle(.checkbox)
-        .padding(14)
-        .frame(width: Self.width, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var cameraRows: some View {
-        VStack(spacing: cameraRowSpacing) {
-            ForEach(watcher.cameras) { camera in
-                cameraRow(camera, state: watcher.states[camera.id] ?? CameraState())
-                    .frame(height: cameraRowHeight)
-            }
-        }
-    }
-
-    private func cameraRow(_ camera: Camera, state: CameraState) -> some View {
-        let detection = state.active.contains(.person) ? Detection.person : state.active.first
-        let activity = state.active.count == 2 ? "Person and motion" : detection?.title
-        let title = HStack(spacing: 8) {
-            Image(systemName: detection?.symbol ?? "video")
-                .foregroundStyle(detection?.tint ?? Color.secondary)
-                .frame(width: 18)
-            VStack(alignment: .leading) {
-                Text(camera.name).lineLimit(1)
-                Text([activity, state.status].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        return HStack {
-            if camera.kind == .tapo, let alert = state.latest, !state.active.isEmpty {
-                Button { showClip(alert) } label: { title }
-                    .buttonStyle(.plain)
-                    .help("View \(camera.name) alert recording")
-            } else {
-                title
-            }
-            Button { showLive(camera) } label: {
-                Image(systemName: "play.rectangle")
-            }
-            .accessibilityLabel("Live View")
-            .help("Live View")
-            Button { watcher.toggleMute(camera.id) } label: {
-                Image(systemName: camera.muted ? "bell.slash" : "bell")
-            }
-            .accessibilityLabel(camera.muted ? "Unmute \(camera.name)" : "Mute \(camera.name)")
-            .help(camera.muted ? "Unmute notifications" : "Mute notifications")
-        }.help(state.status)
-    }
-
-    private func menuButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 struct CameraSettings: View {
@@ -171,6 +26,7 @@ struct CameraSettings: View {
     @State private var testToken: UUID?
     @State private var confirmingRemoval = false
     @State private var showingScan = false
+    @State private var showingPhoneSharing = false
     @State private var scanWorker: CameraWorker?
     @State private var scanToken: UUID?
     @State private var scanMessage = ""
@@ -195,6 +51,11 @@ struct CameraSettings: View {
                     scanNetwork()
                 }
                 .padding(.horizontal, 7)
+                sidebarRow("Share to Android…", systemImage: "iphone.and.arrow.forward", selected: false) {
+                    showingPhoneSharing = true
+                }
+                .padding(.horizontal, 7)
+                .disabled(watcher.cameras.isEmpty)
             }
             .padding(.vertical, 14)
             .frame(minWidth: 170, idealWidth: 190, maxWidth: 240, maxHeight: .infinity)
@@ -212,7 +73,10 @@ struct CameraSettings: View {
                     }
                     GridRow { Text("Camera Name"); TextField("Front Door", text: $draft.name) }
                     GridRow { Text("IP Address"); TextField("Camera IP address", text: $draft.host) }
-                    GridRow { Text("ONVIF Port"); TextField(String(draft.kind.defaultPort), text: $port) }
+                    GridRow {
+                        Text(draft.kind == .ezviz ? "RTSP Port" : "ONVIF Port")
+                        TextField(String(draft.kind.defaultPort), text: $port)
+                    }
                     GridRow { Text("Camera Account Username"); TextField("Enter username", text: $credentials.username) }
                     GridRow { Text("Camera Account Password"); SecureField("Enter password", text: $credentials.password) }
                     if draft.kind == .tapo {
@@ -253,6 +117,7 @@ struct CameraSettings: View {
             }
         }
         .sheet(isPresented: $showingScan, onDismiss: cancelScan) { scanSheet }
+        .sheet(isPresented: $showingPhoneSharing) { PhoneSharingSheet(cameras: watcher.cameras) }
         .onDisappear {
             cancelTest()
             cancelScan()
@@ -443,7 +308,7 @@ struct CameraSettings: View {
                 case .ready:
                     networkProbe = nil
                     probe.cancel()
-                    testONVIF(camera, account: account, token: token)
+                    testCameraService(camera, account: account, token: token)
                 case .waiting where probe.currentPath?.unsatisfiedReason == .localNetworkDenied:
                     feedback = "Allow Tapo My Mac in System Settings → Privacy & Security → Local Network."
                 case .failed:
@@ -482,17 +347,20 @@ struct CameraSettings: View {
         }
     }
 
-    private func testONVIF(_ camera: Camera, account: Credentials, token: UUID) {
-        feedback = "Testing ONVIF connection…"
+    private func testCameraService(_ camera: Camera, account: Credentials, token: UUID) {
+        let testingMessage = camera.kind == .ezviz ? "Testing RTSP stream…" : "Testing ONVIF connection…"
+        feedback = testingMessage
         do {
             test = try CameraWorker(action: "test", camera: camera, credentials: account) { message in
                 guard testToken == token else { return }
-                if let message = message.message { feedback = message }
+                if let detail = message.message {
+                    feedback = message.kind == "ptzStatus" ? feedback + "\n" + detail : detail
+                }
             } onExit: {
                 guard testToken == token else { return }
                 test = nil
                 testToken = nil
-                if feedback == "Testing ONVIF connection…" { feedback = "No response from the camera." }
+                if feedback == testingMessage { feedback = "No response from the camera." }
             }
         } catch {
             feedback = error.localizedDescription
@@ -509,7 +377,7 @@ struct HistoryWindow: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Today").font(.title2.bold())
             if watcher.history.isEmpty {
-                Text("No notifications today.").foregroundStyle(.secondary)
+                Text("No detections today.").foregroundStyle(.secondary)
                 Spacer()
             } else {
                 Table(watcher.history) {

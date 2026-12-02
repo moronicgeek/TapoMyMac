@@ -18,7 +18,7 @@ struct TapoMyMacApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate {
     private var watcher: Watcher!
     private var item: NSStatusItem!
-    private let popover = NSPopover()
+    private var cameraMenu: CameraMenu!
     private var iconTimer: Timer?
     private var camerasWindow: NSWindow?
     private var historyWindow: NSWindow?
@@ -26,7 +26,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var dashboardWindow: NSWindow?
     private let playback = Playback()
     private let dashboard = CameraDashboard()
-    private let loginItem = LaunchAtLogin()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         watcher = Watcher()
@@ -34,22 +33,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Playback.cleanStaleClips()
 
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.target = self
-        item.button?.action = #selector(toggleMenu)
-        popover.behavior = .transient
-        popover.animates = false
-        popover.contentViewController = NSHostingController(rootView: MenuPanel(
+        cameraMenu = CameraMenu(
             watcher: watcher,
-            loginItem: loginItem,
             showCameras: { [weak self] in self?.showCameras() },
             showDashboard: { [weak self] in self?.showDashboard() },
             showHistory: { [weak self] in self?.showHistory() },
             showLive: { [weak self] in self?.showLive($0) },
             showClip: { [weak self] in self?.showClip($0) },
             quit: { NSApp.terminate(nil) }
-        ))
+        )
+        item.menu = cameraMenu.menu
 
-        watcher.onStatusChange = { [weak self] in self?.updateIcon() }
+        watcher.onStatusChange = { [weak self] in
+            self?.updateIcon()
+            self?.cameraMenu.updateCameraStates()
+        }
         watcher.onStopped = { NSApp.reply(toApplicationShouldTerminate: true) }
         watcher.start()
         updateIcon()
@@ -75,22 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         } else if window === dashboardWindow {
             dashboard.stop()
             dashboardWindow = nil
-        }
-    }
-
-    @objc private func toggleMenu() {
-        guard let button = item.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            loginItem.refresh()
-            if let controller = popover.contentViewController as? NSHostingController<MenuPanel> {
-                let availableHeight = button.window?.screen?.visibleFrame.height ?? 700
-                popover.contentSize = controller.sizeThatFits(
-                    in: NSSize(width: MenuPanel.width, height: availableHeight)
-                )
-            }
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }
 
@@ -177,12 +159,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let message = NSAlert()
             message.messageText = "Camera unavailable"
             message.informativeText = "The camera associated with this alert is no longer configured."
-            popover.performClose(nil)
             NSApp.activate(ignoringOtherApps: true)
             message.runModal()
             return
         }
-        if camera.kind == .onvif {
+        if camera.kind != .tapo {
             showLive(camera)
             return
         }
@@ -210,7 +191,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func present(_ window: NSWindow?) {
-        popover.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }

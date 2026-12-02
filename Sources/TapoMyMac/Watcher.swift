@@ -11,8 +11,8 @@ final class Watcher: ObservableObject {
     @Published var personAlerts = true { didSet { defaults.set(personAlerts, forKey: "personAlerts") } }
 
     // Keep camera settings and alert history under their original domain.
-    private let defaults = UserDefaults(suiteName: "com.tapomymac.app") ?? .standard
-    private let notifications = UNUserNotificationCenter.current()
+    private let defaults: UserDefaults
+    private lazy var notifications = UNUserNotificationCenter.current()
     private var workers: [UUID: CameraWorker] = [:]
     private var workerTokens: [UUID: UUID] = [:]
     private var refreshing = Set<UUID>()
@@ -24,7 +24,8 @@ final class Watcher: ObservableObject {
     var onStatusChange: (() -> Void)?
     var onStopped: (() -> Void)?
 
-    init() {
+    init(defaults: UserDefaults = UserDefaults(suiteName: "com.tapomymac.app") ?? .standard) {
+        self.defaults = defaults
         cameras = read([Camera].self, key: "cameras") ?? []
         history = read([CameraAlert].self, key: "history") ?? []
         globalMute = defaults.bool(forKey: "globalMute")
@@ -128,6 +129,10 @@ final class Watcher: ObservableObject {
     private func connect(_ id: UUID) {
         guard !sleeping, !quitting, workers[id] == nil,
               let camera = cameras.first(where: { $0.id == id }) else { return }
+        if camera.kind == .ezviz {
+            setState(CameraState(status: "Live View only"), id)
+            return
+        }
         let token = UUID()
         workerTokens[id] = token
         var state = states[id] ?? CameraState()
@@ -194,7 +199,7 @@ final class Watcher: ObservableObject {
         }
     }
 
-    private func handle(_ message: HelperMessage, cameraID: UUID) {
+    func handle(_ message: HelperMessage, cameraID: UUID) {
         guard let camera = cameras.first(where: { $0.id == cameraID }) else { return }
         var state = states[cameraID] ?? CameraState()
         if message.kind == "status" || message.kind == "error" {
@@ -214,10 +219,19 @@ final class Watcher: ObservableObject {
                 cameraTime: Date(timeIntervalSince1970: raw)
             )
             state.alerts[detection] = alert
+            saveToHistory(alert)
             let enabled = detection == .motion ? motionAlerts : personAlerts
             if enabled && !globalMute && !camera.muted { post(alert) }
         }
         setState(state, cameraID)
+    }
+
+    private func saveToHistory(_ alert: CameraAlert) {
+        guard Calendar.current.isDateInToday(alert.time) else { return }
+        pruneHistory()
+        history.insert(alert, at: 0)
+        history.sort { $0.time > $1.time }
+        persist(history, key: "history")
     }
 
     private func post(_ alert: CameraAlert) {
@@ -231,17 +245,8 @@ final class Watcher: ObservableObject {
         notificationIDs[alert.id] = alert
         let request = UNNotificationRequest(identifier: alert.id.uuidString, content: content, trigger: nil)
         notifications.add(request) { [weak self] error in
-            Task { @MainActor in
-                guard let self else { return }
-                if error == nil, Calendar.current.isDateInToday(alert.time) {
-                    self.pruneHistory()
-                    self.history.insert(alert, at: 0)
-                    self.history.sort { $0.time > $1.time }
-                    self.persist(self.history, key: "history")
-                } else if error != nil {
-                    self.notificationIDs[alert.id] = nil
-                }
-            }
+            guard error != nil else { return }
+            Task { @MainActor in self?.notificationIDs[alert.id] = nil }
         }
     }
 
