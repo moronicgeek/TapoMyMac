@@ -9,6 +9,10 @@ enum LiveQuality: String, CaseIterable, Identifiable {
     var title: String { self == .high ? "High Quality" : "Standard" }
 }
 
+enum LiveLens: String {
+    case wide, telephoto
+}
+
 @MainActor
 final class Playback: ObservableObject {
     @Published private(set) var status = ""
@@ -16,18 +20,20 @@ final class Playback: ObservableObject {
     @Published private(set) var player: AVPlayer?
     @Published private(set) var liveCamera: Camera?
     @Published private(set) var liveQuality = LiveQuality.high
+    @Published private(set) var liveLens = LiveLens.wide
     @Published private(set) var liveResolution = ""
     let ptz = CameraPTZ()
     private var worker: CameraWorker?
     private var token: UUID?
     private var folder: URL?
-    private var switchingQuality = false
+    private var switchingStream = false
     private var openingRecording = false
 
-    func open(camera: Camera, alert: CameraAlert?, quality: LiveQuality = .high) {
+    func open(camera: Camera, alert: CameraAlert?, quality: LiveQuality = .high, lens: LiveLens = .wide) {
         stop()
         liveCamera = alert == nil ? camera : nil
         liveQuality = quality
+        liveLens = camera.hasDualLens ? lens : .wide
         let id = UUID()
         token = id
         status = alert == nil ? "Connecting to live stream…" : "Looking for recording…"
@@ -41,13 +47,16 @@ final class Playback: ObservableObject {
                 fields["eventTime"] = alert.time.timeIntervalSince1970
             } else {
                 fields["quality"] = quality.rawValue
-                ptz.start(camera: camera, credentials: credentials)
+                fields["lens"] = liveLens.rawValue
+                if !camera.hasDualLens || liveLens == .telephoto {
+                    ptz.start(camera: camera, credentials: credentials)
+                }
             }
             let directory = folder
             worker = try CameraWorker(
                 action: alert == nil ? "live" : "clip", camera: camera, credentials: credentials, fields: fields
             ) { [weak self] message in
-                guard let self, self.token == id, !self.switchingQuality else { return }
+                guard let self, self.token == id, !self.switchingStream else { return }
                 self.receive(message, directory: directory)
             } onExit: { [weak self] in
                 guard let self, self.token == id else {
@@ -55,8 +64,8 @@ final class Playback: ObservableObject {
                     return
                 }
                 self.worker = nil
-                if self.switchingQuality, let camera = self.liveCamera {
-                    self.open(camera: camera, alert: nil, quality: self.liveQuality)
+                if self.switchingStream, let camera = self.liveCamera {
+                    self.open(camera: camera, alert: nil, quality: self.liveQuality, lens: self.liveLens)
                     return
                 }
                 if self.player == nil, !self.openingRecording, !self.status.hasSuffix(".") {
@@ -71,23 +80,35 @@ final class Playback: ObservableObject {
     }
 
     func selectQuality(_ quality: LiveQuality) {
-        guard let camera = liveCamera, liveQuality != quality else { return }
+        guard liveQuality != quality else { return }
         liveQuality = quality
+        switchStream()
+    }
+
+    func selectLens(_ lens: LiveLens) {
+        guard liveCamera?.hasDualLens == true, liveLens != lens else { return }
+        liveLens = lens
+        switchStream()
+    }
+
+    private func switchStream() {
+        guard let camera = liveCamera, !switchingStream else { return }
         if let worker {
-            switchingQuality = true
+            switchingStream = true
+            ptz.stop()
             frame = nil
             liveResolution = ""
-            status = "Switching live quality…"
+            status = "Switching live stream…"
             worker.stop()
         } else {
-            open(camera: camera, alert: nil, quality: quality)
+            open(camera: camera, alert: nil, quality: liveQuality, lens: liveLens)
         }
     }
 
     func stop() {
         token = nil
         ptz.stop()
-        switchingQuality = false
+        switchingStream = false
         openingRecording = false
         worker?.stop()
         if worker == nil, let folder { try? FileManager.default.removeItem(at: folder) }
@@ -188,6 +209,7 @@ struct PlaybackWindow: View {
         VStack(spacing: 0) {
             if playback.liveCamera != nil {
                 HStack {
+                    LiveLensPicker(playback: playback)
                     Text(playback.liveResolution).foregroundStyle(.secondary)
                     Spacer()
                     Picker("Quality", selection: Binding(
@@ -205,11 +227,27 @@ struct PlaybackWindow: View {
             }
             PlaybackSurface(playback: playback)
             if playback.liveCamera != nil {
-                CameraPTZControls(ptz: playback.ptz)
+                CameraPTZControls(ptz: playback.ptz, showUnavailable: playback.liveLens == .telephoto)
             }
         }
         .frame(minWidth: 560, minHeight: 340)
         .onDisappear { playback.stop() }
+    }
+}
+
+struct LiveLensPicker: View {
+    @ObservedObject var playback: Playback
+
+    var body: some View {
+        if playback.liveCamera?.hasDualLens == true {
+            Picker("Lens", selection: Binding(get: { playback.liveLens }, set: playback.selectLens)) {
+                Text("Wide-angle").tag(LiveLens.wide)
+                Text("Telephoto").tag(LiveLens.telephoto)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+        }
     }
 }
 

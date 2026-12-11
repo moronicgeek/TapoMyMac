@@ -36,7 +36,16 @@ public class MacPairingTest {
         assertEquals("192.0.2.3", cameras.get(2).host());
         assertEquals("test", cameras.get(0).password());
         assertEquals("", cameras.get(0).playbackPassword());
+        assertFalse(cameras.get(0).dualLens());
         assertEquals(CODE, MacPairing.normalizeCode("23456 abcde fghjk lmnpq"));
+    }
+
+    @Test public void preservesDualLensWhenImportingAndMuting() throws Exception {
+        Camera camera = new Camera(UUID.randomUUID().toString(), "Garden", "192.0.2.5", 2020,
+                Camera.Kind.TAPO, false, "demo", "test", "", null, true);
+        Camera imported = Camera.fromEntry(camera.entry()).importedAs(UUID.randomUUID().toString());
+        assertTrue(imported.withMuted(true).request().getBoolean("dualLens"));
+        assertEquals(camera.id(), imported.macId());
     }
 
     @Test public void rejectsModifiedOrReplayedConfigurations() throws Exception {

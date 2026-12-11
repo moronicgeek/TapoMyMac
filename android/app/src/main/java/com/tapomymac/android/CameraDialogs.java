@@ -7,6 +7,7 @@ import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -29,7 +30,7 @@ import java.util.function.Consumer;
 import static com.tapomymac.android.CameraUi.*;
 
 final class CameraDialogs {
-    private record Discovered(String name, String host, int port, Camera.Kind kind) {}
+    private record Discovered(String name, String host, int port, Camera.Kind kind, boolean dualLens) {}
 
     private final MainActivity activity;
     private final CameraStore store;
@@ -71,6 +72,10 @@ final class CameraDialogs {
         kinds.setContentDescription("Camera type");
         kinds.setSelection(initial.ordinal());
         add(body, kinds, 0);
+        CheckBox dualLens = new CheckBox(activity);
+        dualLens.setText("C575D dual lens");
+        dualLens.setChecked(discovered != null && discovered.dualLens() || camera != null && camera.dualLens());
+        add(body, dualLens, 0);
         EditText name = field(body, "Camera name", camera != null ? camera.name() : discovered == null ? "" : discovered.name(),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         EditText host = field(body, "Local IPv4 address", camera != null ? camera.host() : discovered == null ? "" : discovered.host(),
@@ -93,6 +98,7 @@ final class CameraDialogs {
                     port.setText(Integer.toString(next.port));
                 }
                 selected[0] = next;
+                dualLens.setVisibility(next == Camera.Kind.TAPO ? View.VISIBLE : View.GONE);
                 port.setHint(next == Camera.Kind.EZVIZ ? "RTSP port" : "ONVIF port");
                 playback.setVisibility(next == Camera.Kind.TAPO ? View.VISIBLE : View.GONE);
             }
@@ -107,7 +113,7 @@ final class CameraDialogs {
                 Camera draft = new Camera(camera == null ? UUID.randomUUID().toString() : camera.id(),
                         value(name), value(host), Integer.parseInt(value(port)), kind, camera != null && camera.muted(),
                         value(username), value(password), kind == Camera.Kind.TAPO ? value(playback) : "",
-                        camera == null ? null : camera.macId());
+                        camera == null ? null : camera.macId(), dualLens.isChecked());
                 if (test && kind == Camera.Kind.EZVIZ) {
                     dialog.dismiss();
                     activity.testVideo(draft, existing);
@@ -158,7 +164,7 @@ final class CameraDialogs {
                     case "camera" -> {
                         Camera.Kind kind = message.optString("cameraKind").equals("tapo") ? Camera.Kind.TAPO : Camera.Kind.ONVIF;
                         Discovered camera = new Discovered(message.optString("name"), message.optString("host"),
-                                message.optInt("port"), kind);
+                                message.optInt("port"), kind, message.optBoolean("dualLens"));
                         String endpoint = camera.host() + ":" + camera.port();
                         if (found.putIfAbsent(endpoint, camera) == null) {
                             add(results, button(activity, camera.name() + "  ·  " + endpoint, false, () -> {

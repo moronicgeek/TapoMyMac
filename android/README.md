@@ -1,6 +1,8 @@
 # Tapo My Mac for Android
 
-The Android app supports TP-Link Tapo, other ONVIF cameras, and EZVIZ RTSP cameras. It can discover cameras or import them from the macOS app, display live streams, and offer pan, tilt, or zoom controls where the camera advertises them. Tapo and other ONVIF cameras can send motion and person alerts through PullPoint. EZVIZ uses RTSP for live view and can offer PTZ through ONVIF on port 80.
+The Android app supports TP-Link Tapo, other ONVIF cameras, and EZVIZ cameras. It can discover cameras or import them from the macOS app, display live streams, and offer pan, tilt, or zoom controls where the camera advertises them. The app receives motion and person events through ONVIF PullPoint. For EZVIZ, live view uses the configured RTSP port, while events and PTZ use ONVIF on port 80.
+
+For a Tapo C575D, **Scan for cameras** recognizes the model, or you can select **C575D dual lens** when adding or editing a Tapo camera. Sync from Mac carries the setting across. Open the camera to switch between wide-angle and telephoto at either quality. Telephoto shows movement controls when the camera advertises them over ONVIF.
 
 ## Build and install
 
@@ -26,7 +28,7 @@ Sharing ends after five minutes or when stopped from the Mac. Repeat the import 
 
 ## Events and recording playback
 
-Allow Android notifications for background alerts. **Settings** controls ONVIF monitoring and motion and person notifications. A persistent system notification shows when monitoring is running, and **Activity** lists today's detections. Camera event support depends on the model and firmware.
+Allow Android notifications for background alerts. **Settings** controls ONVIF monitoring and motion and person notifications. A persistent system notification shows when monitoring is running, and **Activity** lists today's detections. For EZVIZ, **Test connection** reports the live stream and event subscription separately. Save the camera and trigger a detection to confirm it appears in **Activity**. Event delivery depends on the camera model and firmware.
 
 Tapo events can open the matching SD-card recording once the camera has finished writing it. This uses the TP-Link sign-in password if the camera requires it. Other ONVIF alerts open Live View. Camera streams and events require a route from the phone to the camera on the local network.
 

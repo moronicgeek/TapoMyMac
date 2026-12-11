@@ -5,6 +5,7 @@ from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 import tempfile
+from threading import Event
 import time
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,17 @@ from Support import camera_bridge as bridge
 
 
 class CameraBridgeTests(unittest.TestCase):
+    def test_dual_lens_streams_use_lens_and_quality_independently(self):
+        request = {"host": "192.0.2.1", "port": 2020, "username": "a@b", "password": "x:y",
+                   "cameraKind": "tapo", "dualLens": True}
+        for lens, quality, stream in [("wide", "high", 1), ("wide", "standard", 2),
+                                      ("telephoto", "high", 6), ("telephoto", "standard", 7)]:
+            with self.subTest(lens=lens, quality=quality):
+                url = bridge.live_stream_url({**request, "lens": lens, "quality": quality})
+                self.assertEqual(url, f"rtsp://a%40b:x%3Ay@192.0.2.1:554/stream{stream}")
+        url = bridge.live_stream_url({**request, "dualLens": False, "lens": "telephoto"})
+        self.assertTrue(url.endswith("/stream1"))
+
     def test_ezviz_uses_the_selected_rtsp_port_and_quality(self):
         import av
 
@@ -113,12 +125,26 @@ class CameraBridgeTests(unittest.TestCase):
             (None, "PTZ: The camera reported no supported ONVIF movement controls."),
         ]:
             with self.subTest(outcome=outcome), patch.object(bridge, "live_view", return_value=True) as live, \
+                 patch.object(bridge, "watch") as watch, \
                  patch.object(bridge, "find_onvif_ptz", side_effect=[outcome]) as probe, \
                  patch.object(bridge, "send") as send:
                 bridge.test_ezviz_connection(request)
             live.assert_called_once_with(request, test=True)
+            watch.assert_called_once_with(request, test=True)
             probe.assert_called_once_with(request)
             send.assert_called_once_with("ptzStatus", message=expected)
+
+    def test_ezviz_still_tests_alerts_when_rtsp_fails(self):
+        request = {"cameraKind": "ezviz"}
+        with patch.object(bridge, "live_view", side_effect=ConnectionRefusedError), \
+             patch.object(bridge, "watch") as watch, patch.object(bridge, "find_onvif_ptz") as ptz, \
+             patch.object(bridge, "send") as send:
+            bridge.test_ezviz_connection(request)
+        watch.assert_called_once_with(request, test=True)
+        ptz.assert_not_called()
+        send.assert_called_once_with(
+            "error", message="Could not play the EZVIZ stream. Check that RTSP is enabled on the camera."
+        )
 
     def test_ptz_only_controls_the_stream_source_and_advertised_directions(self):
         def profile(token, source, config=None):
@@ -168,10 +194,41 @@ class CameraBridgeTests(unittest.TestCase):
         ])
         sleep.assert_called_once_with(0.35)
 
+        # The C575D has one motorized head, even when the first source is fixed.
+        camera.media.return_value.GetProfiles.return_value.pop()
+        camera.media.return_value.GetProfiles.return_value[0] = profile("standard", "first", "wide-zoom")
+        ptz.GetConfigurationOptions.side_effect = [
+            SimpleNamespace(Spaces=SimpleNamespace(ContinuousZoomVelocitySpace=[zoom])),
+            ptz.GetConfigurationOptions.return_value,
+        ]
+        with patch("onvif.ONVIFClient", return_value=camera):
+            capabilities = bridge.find_onvif_ptz({**request, "cameraKind": "tapo", "dualLens": True})
+            bridge.perform_ptz_move(capabilities, "right")
+        ptz.RelativeMove.assert_called_with(ProfileToken="other",
+                                            Translation={"PanTilt": {"x": -0.1, "y": 0, "space": pan.URI}})
+
+    def test_c575d_arrow_directions_use_the_reversed_axis_limits(self):
+        space = SimpleNamespace(URI="GenericSpace", XRange=SimpleNamespace(Min=-0.5, Max=1),
+                                YRange=SimpleNamespace(Min=-1, Max=0.5))
+        for kind, operation, fraction in [("RelativePanTiltTranslationSpace", "relative", 0.1),
+                                          ("ContinuousPanTiltVelocitySpace", "continuous", 0.5)]:
+            options = SimpleNamespace(Spaces=SimpleNamespace(**{kind: [space]}, ContinuousZoomVelocitySpace=[space]))
+            moves = bridge.ptz_moves(options, reverse_pan_tilt=True)
+            for direction, x, y in [("left", 1, 0), ("right", -0.5, 0), ("up", 0, -1), ("down", 0, 0.5)]:
+                with self.subTest(direction=direction, operation=operation):
+                    self.assertEqual(moves[direction], (operation, {"PanTilt": {
+                        "x": x * fraction, "y": y * fraction, "space": space.URI,
+                    }}))
+            self.assertEqual(moves["zoomIn"][1]["Zoom"]["x"], 0.5)
+            self.assertEqual(moves["zoomOut"][1]["Zoom"]["x"], -0.25)
+
     def test_network_discovery_merges_tapo_and_onvif_results(self):
         async def tapo_scan(*, discovery_timeout, on_discovered_raw):
             on_discovered_raw({"meta": {"ip": "192.0.2.1"}, "discovery_response": {
                 "result": {"device_type": "SMART.IPCAMERA", "device_model": "C320WS"}
+            }})
+            on_discovered_raw({"meta": {"ip": "192.0.2.4"}, "discovery_response": {
+                "result": {"device_type": "SMART.IPCAMERA", "device_model": "C575D(EU)"}
             }})
 
         detections = [
@@ -185,6 +242,7 @@ class CameraBridgeTests(unittest.TestCase):
             asyncio.run(bridge.discover_cameras())
         self.assertEqual(send.call_args_list, [
             call("camera", host="192.0.2.1", port=2020, name="Tapo C320WS", cameraKind="tapo"),
+            call("camera", host="192.0.2.4", port=2020, name="Tapo C575D(EU)", cameraKind="tapo", dualLens=True),
             call("camera", host="192.0.2.2", port=80, name="Test Camera", cameraKind="onvif"),
             call("discoveryComplete"),
         ])
@@ -225,6 +283,58 @@ class CameraBridgeTests(unittest.TestCase):
         self.assertEqual(result, (manager.return_value, pullpoint.return_value))
         camera.subscription.assert_not_called()
         camera.pullpoint.assert_not_called()
+
+    def test_ezviz_watcher_receives_motion_on_onvif_port_with_custom_rtsp_port(self):
+        request = {
+            "host": "192.0.2.1", "port": 8554, "username": "admin",
+            "password": "fixture", "cameraKind": "ezviz",
+        }
+        messages = [
+            SimpleNamespace(Message=SimpleNamespace(_value_1=[etree.fromstring(
+                f'<Message><Data><SimpleItem Name="IsMotion" Value="{value}"/></Data></Message>'
+            )]))
+            for value in ("true", "false")
+        ]
+        response = SimpleNamespace(NotificationMessage=messages)
+        camera = Mock()
+        pull = camera.pullpoint.return_value.PullMessages
+        stop = Event()
+
+        def next_reply(**kwargs):
+            if pull.call_count == 1:
+                return response
+            stop.set()
+            return None
+
+        pull.side_effect = next_reply
+        with patch("onvif.ONVIFClient", return_value=camera) as connect, \
+             patch("onvif.ONVIFParser") as parser, patch.object(bridge, "STOP", stop), \
+             patch.object(bridge, "send") as send:
+            parser.return_value.get_extracted_texts.return_value = ["tns1:RuleEngine/CellMotionDetector/Motion"] * 2
+            bridge.watch(request)
+
+        self.assertEqual(connect.call_args.args, ("192.0.2.1", 80, "admin", "fixture"))
+        self.assertEqual(send.call_args_list, [
+            call("status", message="Connected"),
+            call("event", detection="motion", active=True, timestamp=None, clockOffset=0),
+            call("event", detection="motion", active=False, timestamp=None, clockOffset=0),
+        ])
+        camera.subscription.return_value.Unsubscribe.assert_called_once()
+
+    def test_ezviz_event_check_distinguishes_subscription_success_and_failure(self):
+        request = {"host": "192.0.2.1", "port": 554, "username": "admin",
+                   "password": "fixture", "cameraKind": "ezviz"}
+        camera = Mock()
+        for failure, expected in [
+            (None, "Alerts: ONVIF subscription connected. Trigger a detection to verify alerts."),
+            (ONVIFOperationException("CreatePullPointSubscription", Fault("NotAuthorized")),
+             "Alerts: Camera login failed. Check the ONVIF account username and password."),
+        ]:
+            with self.subTest(failure=failure), patch("onvif.ONVIFClient", return_value=camera), \
+                 patch.object(bridge, "send") as send:
+                camera.events.return_value.CreatePullPointSubscription.side_effect = failure
+                bridge.watch(request, test=True)
+            send.assert_called_once_with("eventStatus", message=expected)
 
     def test_recreates_with_default_lease_when_the_first_pull_is_rejected(self):
         camera = Mock()

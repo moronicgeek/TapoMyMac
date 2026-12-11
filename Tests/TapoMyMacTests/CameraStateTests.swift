@@ -8,8 +8,12 @@ final class CameraStateTests: XCTestCase {
             """
         var camera = try JSONDecoder().decode(Camera.self, from: Data(oldProfile.utf8))
         XCTAssertEqual(camera.kind, .tapo)
+        XCTAssertFalse(camera.hasDualLens)
+        camera.dualLens = true
+        XCTAssertTrue(try JSONDecoder().decode(Camera.self, from: JSONEncoder().encode(camera)).hasDualLens)
         XCTAssertTrue(camera.muted)
         camera.kind = .onvif
+        XCTAssertFalse(camera.hasDualLens)
         let updatedProfile = try JSONEncoder().encode(camera)
         XCTAssertEqual(try JSONDecoder().decode(Camera.self, from: updatedProfile), camera)
     }

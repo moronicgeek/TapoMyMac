@@ -35,6 +35,7 @@ final class CameraWorker {
             request["host"] = camera.host
             request["port"] = camera.port
             request["cameraKind"] = camera.kind.rawValue
+            request["dualLens"] = camera.hasDualLens
             request["username"] = credentials.username
             request["password"] = credentials.password
             if action == "clip" {
@@ -72,6 +73,8 @@ final class CameraWorker {
 
         let outputHandle = output.fileHandleForReading
         let child = process
+        // A detailed 4K frame can exceed 4 MiB after JPEG and base64 encoding.
+        let messageLimit = (action == "live" ? 16 : 4) * 1024 * 1024
         DispatchQueue.global(qos: .userInitiated).async {
             var pending = Data()
             let decoder = JSONDecoder()
@@ -89,7 +92,7 @@ final class CameraWorker {
                     start = chunk.index(after: end)
                 }
                 pending.append(contentsOf: chunk[start...])
-                if pending.count > 4 * 1024 * 1024 {
+                if pending.count > messageLimit {
                     child.terminate()
                     return false
                 }

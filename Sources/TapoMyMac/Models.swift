@@ -22,7 +22,7 @@ struct Camera: Codable, Identifiable, Equatable {
             switch self {
             case .tapo: "TP-Link Tapo"
             case .onvif: "Other ONVIF camera"
-            case .ezviz: "EZVIZ (RTSP)"
+            case .ezviz: "EZVIZ"
             }
         }
 
@@ -40,7 +40,10 @@ struct Camera: Codable, Identifiable, Equatable {
     var host = ""
     var port = 2020
     var muted = false
+    var dualLens: Bool?
     private var cameraKind: Kind?
+
+    var hasDualLens: Bool { kind == .tapo && dualLens == true }
 
     var kind: Kind {
         get { cameraKind ?? .tapo }
@@ -113,6 +116,7 @@ struct HelperMessage: Decodable {
     let port: Int?
     let name: String?
     let cameraKind: Camera.Kind?
+    let dualLens: Bool?
     let ptzDirections: [PTZDirection]?
 }
 

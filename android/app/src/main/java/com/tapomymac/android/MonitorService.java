@@ -53,7 +53,6 @@ public final class MonitorService extends Service {
     }
 
     static String status(Camera camera) {
-        if (camera.kind() == Camera.Kind.EZVIZ) return "Live view only";
         if (activeService == null) return "Monitoring off";
         Worker worker = activeService.workers.get(camera.id());
         if (worker == null) return "Connecting…";
@@ -77,7 +76,7 @@ public final class MonitorService extends Service {
     static void refresh(Context context) {
         CameraStore store = CameraStore.get(context);
         Intent service = new Intent(context, MonitorService.class);
-        if (store.preference("monitor") && store.cameras().stream().anyMatch(c -> c.kind() != Camera.Kind.EZVIZ)) {
+        if (store.preference("monitor") && !store.cameras().isEmpty()) {
             if (activeService != null) activeService.reconcile();
             else context.startForegroundService(service);
         } else if (activeService != null) {
@@ -132,7 +131,7 @@ public final class MonitorService extends Service {
             if (saved == null || !worker.camera.sameConnection(saved)) worker.cancelled.set(true);
         }
         for (Camera camera : store.cameras()) {
-            if (camera.kind() != Camera.Kind.EZVIZ && !workers.containsKey(camera.id())) connect(camera);
+            if (!workers.containsKey(camera.id())) connect(camera);
         }
         changed();
     }

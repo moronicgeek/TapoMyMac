@@ -173,10 +173,17 @@ def subscription_clients(camera, response, host, setup_port):
     return camera.subscription(response), camera.pullpoint(response)
 
 
+def onvif_port(request):
+    # EZVIZ stores the RTSP port separately from its ONVIF service on port 80.
+    return 80 if request.get("cameraKind") == "ezviz" else request["port"]
+
+
 def watch(request, test=False):
     from onvif import CacheMode, ONVIFClient, ONVIFOperationException, ONVIFParser
     from zeep.exceptions import Fault
 
+    port = onvif_port(request)
+    ezviz_test = test and request.get("cameraKind") == "ezviz"
     backoff = 1
     explicit_lease = True
     while not stop_signal().is_set():
@@ -188,7 +195,7 @@ def watch(request, test=False):
                 "topic": ".//{http://docs.oasis-open.org/wsn/b-2}Topic"
             })
             camera = ONVIFClient(
-                request["host"], request["port"], request["username"],
+                request["host"], port, request["username"],
                 request["password"], plugins=[parser], timeout=12, cache=CacheMode.MEM,
             )
             events = camera.events()
@@ -206,7 +213,7 @@ def watch(request, test=False):
                     reference = events.CreatePullPointSubscription()
             else:
                 reference = events.CreatePullPointSubscription()
-            manager, pullpoint = subscription_clients(camera, reference, request["host"], request["port"])
+            manager, pullpoint = subscription_clients(camera, reference, request["host"], port)
             deadline = lease_deadline(reference)
             active_sources = {}
             while not stop_signal().is_set():
@@ -221,11 +228,16 @@ def watch(request, test=False):
                 before = time.monotonic()
                 stage = "read messages from the ONVIF event subscription"
                 reply = pullpoint.PullMessages(Timeout="PT5S", MessageLimit=20)
+                if stop_signal().is_set():
+                    return
+                if ezviz_test:
+                    send("eventStatus", message="Alerts: ONVIF subscription connected. Trigger a detection to verify alerts.")
+                    return
                 if not connected:
                     send("status", message="Connected")
                     connected = True
                     backoff = 1
-                if test or stop_signal().is_set():
+                if test:
                     return
                 emit_events(reply, parser, active_sources)
                 stop_signal().wait(max(0, 0.25 - (time.monotonic() - before)))
@@ -247,7 +259,10 @@ def watch(request, test=False):
                 detail = safe_failure_detail(error)
                 message = f"Could not {stage}" + (f" ({detail})." if detail else ".")
             if test:
-                send("error", message=message)
+                if ezviz_test:
+                    send("eventStatus", message=f"Alerts: {message}")
+                else:
+                    send("error", message=message)
                 return
             send("status", message=f"Reconnecting · {message}")
         finally:
@@ -350,7 +365,7 @@ def download_clip(request, *, transfer=None):
         send("clip", message=clips[0].name)
 
 
-def onvif_video_profiles(service, media2, ptz=False):
+def onvif_video_profiles(service, media2, ptz=False, all_sources=False):
     if media2:
         types = ["VideoSource", "VideoEncoder"] + (["PTZ"] if ptz else [])
         profiles = service.GetProfiles(Type=types)
@@ -371,8 +386,8 @@ def onvif_video_profiles(service, media2, ptz=False):
         if getattr(profile, "token", None) and resolution:
             video.append((resolution.Width * resolution.Height,
                           getattr(source, "SourceToken", None), profile.token, ptz_config))
-    if not video:
-        return []
+    if not video or all_sources:
+        return video
     # Quality and PTZ must address the same video source on multi-channel devices.
     first_source = video[0][1]
     return [item for item in video if item[1] == first_source]
@@ -411,7 +426,7 @@ PTZ_DIRECTIONS = {
 PTZ_PULSE = timedelta(milliseconds=350)
 
 
-def ptz_moves(options):
+def ptz_moves(options, *, reverse_pan_tilt=False):
     moves = {}
     for operation, space_kind, fraction in (
         ("relative", "Relative{}TranslationSpace", 0.1),
@@ -420,6 +435,8 @@ def ptz_moves(options):
         for direction, (component, axis, sign) in PTZ_DIRECTIONS.items():
             if direction in moves:
                 continue
+            if reverse_pan_tilt and component == "PanTilt":
+                sign = -sign
             spaces = getattr(options.Spaces, space_kind.format(component), None) or []
             # Prefer the normalized ONVIF space over vendor-specific units.
             for space in sorted(spaces, key=lambda space: not space.URI.endswith("GenericSpace")):
@@ -442,28 +459,37 @@ def ptz_moves(options):
 def find_onvif_ptz(request):
     from onvif import CacheMode, ONVIFClient, ONVIFOperationException
 
-    # EZVIZ camera settings store the RTSP port. Its ONVIF service uses port 80.
-    port = 80 if request.get("cameraKind") == "ezviz" else request["port"]
-    camera = ONVIFClient(request["host"], port, request["username"],
+    camera = ONVIFClient(request["host"], onvif_port(request), request["username"],
                          request["password"], timeout=4, cache=CacheMode.MEM)
+    # A C575D has one motorized head. Its PTZ configuration can be on a
+    # different profile from the fixed wide-angle video source.
+    dual_lens = request.get("cameraKind") == "tapo" and request.get("dualLens") is True
     for media2 in (False, True):
         try:
             service = camera.media2() if media2 else camera.media()
-            profiles = onvif_video_profiles(service, media2, ptz=True)
+            profiles = onvif_video_profiles(service, media2, ptz=True, all_sources=dual_lens)
         except ONVIFOperationException as error:
             if media2 or authorization_failed(error) or local_network_failed(error):
                 raise
             continue
-        if profiles:
+        for _, _, profile_token, config in profiles:
+            if not getattr(config, "token", None):
+                continue
+            ptz = camera.ptz()
+            try:
+                options = ptz.GetConfigurationOptions(ConfigurationToken=config.token)
+            except ONVIFOperationException as error:
+                if not dual_lens or authorization_failed(error) or local_network_failed(error):
+                    raise
+                continue
+            # The C575D telephoto head moves opposite to the generic axis signs.
+            moves = ptz_moves(options, reverse_pan_tilt=dual_lens)
+            if dual_lens and not any("PanTilt" in vector for _, vector in moves.values()):
+                continue
+            if moves:
+                return ptz, profile_token, options, moves
+        if profiles and not dual_lens:
             break
-    for _, _, profile_token, config in profiles:
-        if not getattr(config, "token", None):
-            continue
-        ptz = camera.ptz()
-        options = ptz.GetConfigurationOptions(ConfigurationToken=config.token)
-        moves = ptz_moves(options)
-        if moves:
-            return ptz, profile_token, options, moves
     return None
 
 
@@ -504,7 +530,18 @@ def onvif_ptz(request):
 
 
 def test_ezviz_connection(request):
-    if not live_view(request, test=True) or stop_signal().is_set():
+    try:
+        streaming = live_view(request, test=True)
+    except ModuleNotFoundError:
+        raise
+    except Exception as error:
+        if not stop_signal().is_set():
+            send("error", message=ezviz_stream_error(error))
+        streaming = False
+    if stop_signal().is_set():
+        return
+    watch(request, test=True)
+    if not streaming or stop_signal().is_set():
         return
     try:
         capabilities = find_onvif_ptz(request)
@@ -528,6 +565,12 @@ def test_ezviz_connection(request):
         send("ptzStatus", message=f"PTZ: {result}")
 
 
+def ezviz_stream_error(error):
+    if authorization_failed(error):
+        return "Camera login failed. Check the local EZVIZ camera username and password."
+    return "Could not play the EZVIZ stream. Check that RTSP is enabled on the camera."
+
+
 def live_stream_url(request):
     user = quote(request["username"], safe="")
     password = quote(request["password"], safe="")
@@ -549,7 +592,10 @@ def live_stream_url(request):
         port = request.get("port", 554)
         url = f"rtsp://{user}:{password}@{host}:{port}/Streaming/Channels/{channel}"
     else:
-        stream_name = "stream1" if high_quality else "stream2"
+        if request.get("dualLens") is True and request.get("lens") == "telephoto":
+            stream_name = "stream6" if high_quality else "stream7"
+        else:
+            stream_name = "stream1" if high_quality else "stream2"
         url = f"rtsp://{user}:{password}@{host}:554/{stream_name}"
     return url
 
@@ -608,7 +654,8 @@ async def discover_cameras():
         model = re.sub(r"[^A-Za-z0-9 ()_.-]", "", str(data.get("device_model") or ""))[:40].strip()
         name = f"Tapo {model}" if model and not model.lower().startswith("tapo") else model
         cameras[address] = name or "Tapo Camera"
-        send("camera", host=str(address), port=2020, name=cameras[address], cameraKind="tapo")
+        features = {"dualLens": True} if re.search(r"\bC575D\b", model, re.I) else {}
+        send("camera", host=str(address), port=2020, name=cameras[address], cameraKind="tapo", **features)
 
     tapo, onvif = await asyncio.gather(
         Discover.discover(discovery_timeout=5, on_discovered_raw=found),
@@ -672,10 +719,7 @@ def main():
                     if unauthorized else "Could not retrieve this camera’s SD-card recording."
                 )
             elif request.get("cameraKind") == "ezviz" and action in {"live", "test"}:
-                message = (
-                    "Camera login failed. Check the local EZVIZ camera username and password."
-                    if unauthorized else "Could not play the EZVIZ stream. Check that RTSP is enabled on the camera."
-                )
+                message = ezviz_stream_error(error)
             elif action == "live":
                 message = "Could not open the live stream. Check the Camera Account and camera connection."
             elif action == "discover":
