@@ -12,6 +12,7 @@ struct CameraSettings: View {
         let port: Int
         let name: String
         let kind: Camera.Kind
+        let dualLens: Bool?
         var id: String { "\(host):\(port)" }
     }
 
@@ -81,6 +82,12 @@ struct CameraSettings: View {
                     GridRow { Text("Camera Account Password"); SecureField("Enter password", text: $credentials.password) }
                     if draft.kind == .tapo {
                         GridRow {
+                            Text("Lenses")
+                            Toggle("C575D dual lens", isOn: Binding(
+                                get: { draft.hasDualLens }, set: { draft.dualLens = $0 }
+                            ))
+                        }
+                        GridRow {
                             Text("TP-Link Sign-In Password")
                             SecureField("Optional for SD-card playback", text: $credentials.playbackPassword)
                         }
@@ -145,6 +152,9 @@ struct CameraSettings: View {
                                 draft.kind = camera.kind
                                 port = String(camera.port)
                             }
+                            if camera.dualLens == true, draft.dualLens == nil {
+                                draft.dualLens = true
+                            }
                             showingScan = false
                         }
                     }
@@ -184,7 +194,8 @@ struct CameraSettings: View {
                           (1...65535).contains(port) else { return }
                     if !discovered.contains(where: { $0.host == host && $0.port == port }) {
                         discovered.append(DiscoveredCamera(host: host, port: port, name: name,
-                                                           kind: message.cameraKind ?? .tapo))
+                                                           kind: message.cameraKind ?? .tapo,
+                                                           dualLens: message.dualLens))
                     }
                 case "discoveryComplete":
                     scanMessage = discovered.isEmpty ? "No cameras replied. Check Local Network permission or enter the address manually." : ""
@@ -312,8 +323,14 @@ struct CameraSettings: View {
                 case .waiting where probe.currentPath?.unsatisfiedReason == .localNetworkDenied:
                     feedback = "Allow Tapo My Mac in System Settings → Privacy & Security → Local Network."
                 case .failed:
-                    feedback = "Could not reach this camera address and port."
-                    cancelTest()
+                    if camera.kind == .ezviz {
+                        networkProbe = nil
+                        probe.cancel()
+                        testCameraService(camera, account: account, token: token)
+                    } else {
+                        feedback = "Could not reach this camera address and port."
+                        cancelTest()
+                    }
                 default:
                     break
                 }
@@ -324,6 +341,12 @@ struct CameraSettings: View {
             try? await Task.sleep(for: .seconds(20))
             guard testToken == token, networkProbe != nil else { return }
             if feedback == "Checking local network access…" {
+                if camera.kind == .ezviz {
+                    networkProbe = nil
+                    probe.cancel()
+                    testCameraService(camera, account: account, token: token)
+                    return
+                }
                 feedback = "No response from the camera address and port."
             }
             cancelTest()
@@ -354,7 +377,10 @@ struct CameraSettings: View {
             test = try CameraWorker(action: "test", camera: camera, credentials: account) { message in
                 guard testToken == token else { return }
                 if let detail = message.message {
-                    feedback = message.kind == "ptzStatus" ? feedback + "\n" + detail : detail
+                    switch message.kind {
+                    case "ptzStatus", "eventStatus": feedback += "\n" + detail
+                    default: feedback = detail
+                    }
                 }
             } onExit: {
                 guard testToken == token else { return }

@@ -7,9 +7,9 @@ import java.util.Locale;
 import java.util.UUID;
 
 record Camera(String id, String name, String host, int port, Kind kind, boolean muted,
-              String username, String password, String playbackPassword, String macId) {
+              String username, String password, String playbackPassword, String macId, boolean dualLens) {
     enum Kind {
-        TAPO("TP-Link Tapo", 2020), ONVIF("Other ONVIF camera", 80), EZVIZ("EZVIZ (RTSP)", 554);
+        TAPO("TP-Link Tapo", 2020), ONVIF("Other ONVIF camera", 80), EZVIZ("EZVIZ", 554);
 
         final String title;
         final int port;
@@ -26,10 +26,11 @@ record Camera(String id, String name, String host, int port, Kind kind, boolean 
 
     Camera(String id, String name, String host, int port, Kind kind, boolean muted,
            String username, String password, String playbackPassword) {
-        this(id, name, host, port, kind, muted, username, password, playbackPassword, null);
+        this(id, name, host, port, kind, muted, username, password, playbackPassword, null, false);
     }
 
     Camera {
+        dualLens = kind == Kind.TAPO && dualLens;
         id = UUID.fromString(id).toString();
         if (macId != null) macId = UUID.fromString(macId).toString();
         name = name.trim();
@@ -55,13 +56,13 @@ record Camera(String id, String name, String host, int port, Kind kind, boolean 
         return new Camera(camera.getString("id"), camera.getString("name"), camera.getString("host"),
                 camera.getInt("port"), Kind.valueOf(camera.optString("cameraKind", "tapo").toUpperCase(Locale.ROOT)),
                 camera.getBoolean("muted"), account.getString("username"), account.getString("password"),
-                account.optString("playbackPassword", ""), entry.optString("macId", null));
+                account.optString("playbackPassword", ""), entry.optString("macId", null), camera.optBoolean("dualLens"));
     }
 
     JSONObject entry() throws JSONException {
         return new JSONObject().putOpt("macId", macId)
                 .put("camera", new JSONObject().put("id", id).put("name", name).put("host", host)
-                        .put("port", port).put("cameraKind", kind.wireName()).put("muted", muted))
+                        .put("port", port).put("cameraKind", kind.wireName()).put("muted", muted).put("dualLens", dualLens))
                 .put("credentials", new JSONObject().put("username", username).put("password", password)
                         .put("playbackPassword", playbackPassword));
     }
@@ -69,6 +70,7 @@ record Camera(String id, String name, String host, int port, Kind kind, boolean 
     JSONObject request() {
         try {
             return new JSONObject().put("host", host).put("port", port).put("cameraKind", kind.wireName())
+                    .put("dualLens", dualLens)
                     .put("username", username).put("password", password).put("playbackPassword", playbackPassword);
         } catch (JSONException error) {
             throw new IllegalStateException(error);
@@ -89,10 +91,10 @@ record Camera(String id, String name, String host, int port, Kind kind, boolean 
 
     Camera importedAs(String localId) {
         return new Camera(localId, name, host, port, kind, muted, username, password, playbackPassword,
-                localId.equals(id) ? null : id);
+                localId.equals(id) ? null : id, dualLens);
     }
 
     Camera withMuted(boolean value) {
-        return new Camera(id, name, host, port, kind, value, username, password, playbackPassword, macId);
+        return new Camera(id, name, host, port, kind, value, username, password, playbackPassword, macId, dualLens);
     }
 }

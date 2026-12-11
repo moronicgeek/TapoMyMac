@@ -129,10 +129,6 @@ final class Watcher: ObservableObject {
     private func connect(_ id: UUID) {
         guard !sleeping, !quitting, workers[id] == nil,
               let camera = cameras.first(where: { $0.id == id }) else { return }
-        if camera.kind == .ezviz {
-            setState(CameraState(status: "Live View only"), id)
-            return
-        }
         let token = UUID()
         workerTokens[id] = token
         var state = states[id] ?? CameraState()

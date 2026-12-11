@@ -131,10 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         present(historyWindow)
     }
 
-    private func showLive(_ camera: Camera) {
+    private func showLive(_ camera: Camera, lens: LiveLens = .wide) {
         dashboardWindow?.close()
         showVideo("\(camera.name) — Live View")
-        playback.open(camera: camera, alert: nil)
+        playback.open(camera: camera, alert: nil, lens: lens)
     }
 
     private func showDashboard() {
@@ -143,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let content = CameraDashboardWindow(
                 watcher: watcher, dashboard: dashboard,
                 showCameras: { [weak self] in self?.showCameras() },
-                showLive: { [weak self] in self?.showLive($0) }
+                showLive: { [weak self] in self?.showLive($0, lens: $1) }
             )
             let window = makeWindow("Tapo My Mac — All Cameras", content: content)
             window.setContentSize(NSSize(width: 850, height: 560))

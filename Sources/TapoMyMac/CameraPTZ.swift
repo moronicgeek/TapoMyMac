@@ -56,6 +56,8 @@ final class CameraPTZ: ObservableObject {
             self.worker = nil
             if !self.directions.isEmpty {
                 self.error = "Camera controls disconnected. Reopen the view to reconnect."
+            } else if camera.hasDualLens && self.error == nil {
+                self.error = "The camera reported no ONVIF movement controls."
             }
             self.moving = false
         }
@@ -87,6 +89,7 @@ final class CameraPTZ: ObservableObject {
 
 struct CameraPTZControls: View {
     @ObservedObject var ptz: CameraPTZ
+    var showUnavailable = false
 
     var body: some View {
         if !ptz.directions.isEmpty {
@@ -115,6 +118,8 @@ struct CameraPTZControls: View {
             }
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
+        } else if showUnavailable, let error = ptz.error {
+            Text(error).font(.caption).foregroundStyle(.secondary)
         }
     }
 }

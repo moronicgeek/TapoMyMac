@@ -48,7 +48,10 @@ def run(action, config, flag, callback):
         elif action == "stream":
             bridge.send("stream", url=bridge.live_stream_url(request))
         elif action == "ptzCapabilities":
-            return bridge.find_onvif_ptz(request)
+            capabilities = bridge.find_onvif_ptz(request)
+            if capabilities is None and request.get("dualLens"):
+                bridge.send("ptzStatus", message="The camera reported no ONVIF movement controls.")
+            return capabilities
         elif action == "clip":
             from android_recording import RecordingBusy, download_recording
 

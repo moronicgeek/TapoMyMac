@@ -12,7 +12,7 @@ final class CameraDashboard: ObservableObject {
         for camera in cameras {
             if let preview = previews[camera.id] {
                 if preview.liveCamera?.host != camera.host || preview.liveCamera?.port != camera.port
-                    || preview.liveCamera?.kind != camera.kind {
+                    || preview.liveCamera?.kind != camera.kind || preview.liveCamera?.hasDualLens != camera.hasDualLens {
                     preview.open(camera: camera, alert: nil, quality: .high)
                 }
             } else {
@@ -33,7 +33,7 @@ struct CameraDashboardWindow: View {
     @ObservedObject var watcher: Watcher
     @ObservedObject var dashboard: CameraDashboard
     let showCameras: () -> Void
-    let showLive: (Camera) -> Void
+    let showLive: (Camera, LiveLens) -> Void
 
     var body: some View {
         Group {
@@ -53,7 +53,7 @@ struct CameraDashboardWindow: View {
                         LazyVGrid(columns: columns, spacing: 12) {
                             ForEach(watcher.cameras) { camera in
                                 if let preview = dashboard.previews[camera.id] {
-                                    CameraPreviewTile(camera: camera, playback: preview) { showLive(camera) }
+                                    CameraPreviewTile(camera: camera, playback: preview) { showLive(camera, preview.liveLens) }
                                 }
                             }
                         }
@@ -89,7 +89,8 @@ private struct CameraPreviewTile: View {
             PlaybackSurface(playback: playback)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-            CameraPTZControls(ptz: playback.ptz)
+            LiveLensPicker(playback: playback)
+            CameraPTZControls(ptz: playback.ptz, showUnavailable: playback.liveLens == .telephoto)
         }
     }
 }

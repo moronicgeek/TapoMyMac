@@ -11,6 +11,12 @@ Alert History records today’s detections even when notifications are muted. Cl
 - **All Cameras…** opens a dashboard with a High Quality live tile for each configured camera. Simultaneous High Quality playback across multiple physical cameras is still unverified.
 - See [plan.md](plan.md) for the verification checklist.
 
+## Tapo C575D
+
+In **Manage Cameras**, scan for the C575D or choose **TP-Link Tapo** and enable **C575D dual lens**. You can also enable it on an existing camera. Enter the local Camera Account from the Tapo app and save.
+
+In **Live View** or **All Cameras**, switch between **Wide-angle** and **Telephoto**. On the telephoto view, movement buttons appear for the directions the camera advertises over ONVIF. Each view opens one lens at a time. High and Standard quality use RTSP streams 1 and 2 for wide-angle, and 6 and 7 for telephoto. Stream selection and PTZ profile selection have automated coverage. Physical C575D verification is pending. [TP-Link streaming guide](https://www.tp-link.com/nordic/support/faq/2680/)
+
 ## Other ONVIF cameras
 
 In **Manage Cameras**, scan the local network or choose **Add Camera**, then select **Other ONVIF camera**. Enter the camera's local IPv4 address, ONVIF HTTP port, and ONVIF account. **Test Connection** checks that the camera responds to an event subscription. Trigger motion and person detections separately and check **Alert History**.
@@ -19,9 +25,11 @@ Live View asks the camera for its RTSP stream and uses the highest or lowest res
 
 The event parser recognizes a second Tapo person topic, standard ONVIF motion alarms, Axis VMD3 motion, and Reolink person events. These mappings have fixture coverage. Physical camera testing in this app has verified the Tapo C320WS. Event delivery on other models depends on firmware and which topics the camera sends through ONVIF PullPoint.
 
-## EZVIZ Live View
+## EZVIZ cameras
 
-With RTSP enabled on a compatible EZVIZ camera, choose **EZVIZ (RTSP)** in **Manage Cameras** and enter its local address, RTSP port, and device account. **Test Connection** decodes a video frame before you save. Live View and All Cameras show movement controls when the camera advertises PTZ through ONVIF on port 80.
+Choose **EZVIZ** in **Manage Cameras** and enter the camera's local address, RTSP port, and device account. Live View uses RTSP. The app checks for events and PTZ over local ONVIF on port 80 using the same device account.
+
+**Test Connection** reports live video and the ONVIF event subscription separately. A successful subscription confirms the connection. To verify alert delivery, save the camera, trigger motion or person detection, and check **Alert History**. Alerts open Live View. The events available through PullPoint depend on the exact model and firmware. [EZVIZ ONVIF compatibility](https://support.ezviz.com/faq/article/Whether-EZVIZ-devices-support-ONVIF-protocol)
 
 ## Install from a release
 

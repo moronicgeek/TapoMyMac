@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     private Camera selected;
     private double clipTime;
     private boolean highQuality = true;
+    private boolean telephoto;
     private boolean testIsEdit;
     private boolean inForeground;
     private LinearLayout root;
@@ -90,6 +91,7 @@ public final class MainActivity extends Activity {
                 screen = Screen.valueOf(state.getString("screen", Screen.CAMERAS.name()));
                 returnTo = Screen.valueOf(state.getString("returnTo", Screen.CAMERAS.name()));
                 highQuality = state.getBoolean("highQuality", true);
+                telephoto = state.getBoolean("telephoto");
                 clipTime = state.getDouble("clipTime");
                 if (screen == Screen.TEST || (selected == null && (screen == Screen.LIVE || screen == Screen.CLIP))) {
                     screen = Screen.CAMERAS;
@@ -108,6 +110,7 @@ public final class MainActivity extends Activity {
         state.putString("screen", screen.name());
         state.putString("returnTo", returnTo.name());
         state.putBoolean("highQuality", highQuality);
+        state.putBoolean("telephoto", telephoto);
         state.putDouble("clipTime", clipTime);
     }
 
@@ -139,6 +142,7 @@ public final class MainActivity extends Activity {
             selected = camera;
             returnTo = Screen.ACTIVITY;
             screen = Screen.LIVE;
+            telephoto = false;
         }
     }
 
@@ -196,7 +200,7 @@ public final class MainActivity extends Activity {
     void camerasChanged() {
         MonitorService.refresh(this);
         show(Screen.CAMERAS);
-        if (store.cameras().stream().anyMatch(camera -> camera.kind() != Camera.Kind.EZVIZ)) {
+        if (!store.cameras().isEmpty()) {
             askForNotifications();
         }
     }
@@ -393,7 +397,7 @@ public final class MainActivity extends Activity {
 
     private void updateMonitor() {
         if (monitorStatus != null) {
-            boolean eligible = store.cameras().stream().anyMatch(camera -> camera.kind() != Camera.Kind.EZVIZ);
+            boolean eligible = !store.cameras().isEmpty();
             monitorStatus.setText(MonitorService.isRunning() ? "●  Monitoring ONVIF events"
                     : eligible ? "Monitoring off" : "Local camera feeds");
             monitorStatus.setTextColor(MonitorService.isRunning() ? TEAL : SECONDARY);
@@ -410,6 +414,7 @@ public final class MainActivity extends Activity {
         selected = camera;
         returnTo = previous;
         highQuality = true;
+        telephoto = false;
         show(Screen.LIVE);
     }
 
@@ -430,7 +435,14 @@ public final class MainActivity extends Activity {
         title(camera.name(), camera.kind().title + "  ·  " + camera.endpoint());
         VLCVideoLayout video = video();
         TextView status = playbackStatus("Opening live view…");
-        if (inForeground) startStream(camera, highQuality, video, status);
+        if (inForeground) startStream(camera, highQuality, telephoto, video, status);
+        if (camera.dualLens()) {
+            add(content, button(this, telephoto ? "Telephoto · Switch to wide-angle" : "Wide-angle · Switch to telephoto",
+                    false, () -> {
+                        telephoto = !telephoto;
+                        render();
+                    }), 8);
+        }
         LinearLayout tools = row(this);
         distribute(tools, button(this, highQuality ? "Use standard" : "Use high quality", false, () -> {
             highQuality = !highQuality;
@@ -440,7 +452,7 @@ public final class MainActivity extends Activity {
         add(content, tools, 12);
         LinearLayout ptz = column(this);
         add(content, ptz, 8);
-        if (inForeground) startPtz(camera, ptz);
+        if (inForeground && (!camera.dualLens() || telephoto)) startPtz(camera, ptz);
         LinearLayout settings = row(this);
         distribute(settings, button(this, "Edit camera", false, () -> dialogs.edit(camera)));
         distribute(settings, button(this, camera.muted() ? "Unmute alerts" : "Mute alerts", false, () -> {
@@ -473,7 +485,7 @@ public final class MainActivity extends Activity {
             add(content, button(this, camera.name() + "  ›", false, () -> openLive(camera, Screen.ALL)), 14);
             VLCVideoLayout video = video();
             TextView status = playbackStatus("Opening live view…");
-            if (inForeground) startStream(camera, false, video, status);
+            if (inForeground) startStream(camera, false, false, video, status);
         }
     }
 
@@ -482,10 +494,13 @@ public final class MainActivity extends Activity {
         title("Test connection", selected.name());
         VLCVideoLayout video = video();
         TextView status = playbackStatus("Checking the live stream…");
+        TextView alerts = playbackStatus("Checking the ONVIF event subscription…");
         LinearLayout controls = column(this);
         add(content, controls, 8);
         if (inForeground) {
-            startStream(selected, true, video, status);
+            startStream(selected, true, false, video, status);
+            requests.add(CameraRuntime.run(this, "test", selected.request(),
+                    message -> alerts.setText(message.optString("message")), ignored -> {}));
             startPtz(selected, controls);
         }
     }
@@ -561,10 +576,11 @@ public final class MainActivity extends Activity {
         return status;
     }
 
-    private void startStream(Camera camera, boolean high, VLCVideoLayout video, TextView status) {
+    private void startStream(Camera camera, boolean high, boolean useTelephoto, VLCVideoLayout video, TextView status) {
         JSONObject config = camera.request();
         try {
             config.put("quality", high ? "high" : "low");
+            config.put("lens", useTelephoto ? "telephoto" : "wide");
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -593,7 +609,9 @@ public final class MainActivity extends Activity {
     private void startPtz(Camera camera, LinearLayout panel) {
         int token = generation;
         requests.add(CameraRuntime.run(this, "ptzCapabilities", camera.request(), message -> {
-            if (screen == Screen.TEST) add(panel, text(this, message.optString("message"), 14, SECONDARY), 8);
+            if (screen == Screen.TEST || camera.dualLens()) {
+                add(panel, text(this, message.optString("message"), 14, SECONDARY), 8);
+            }
         }, capabilities -> {
             if (token != generation || capabilities == null) return;
             showPtz(panel, capabilities, token);
