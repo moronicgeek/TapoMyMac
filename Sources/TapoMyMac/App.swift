@@ -167,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             showLive(camera)
             return
         }
-        showVideo("\(alert.cameraName) — \(alert.detection.title)")
+        showVideo("\(alert.cameraName) — \(alert.detectionTitle)")
         playback.open(camera: camera, alert: alert)
     }
 
