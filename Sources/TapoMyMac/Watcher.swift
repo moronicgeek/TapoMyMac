@@ -6,6 +6,7 @@ final class Watcher: ObservableObject {
     @Published private(set) var cameras: [Camera] = []
     @Published private(set) var states: [UUID: CameraState] = [:]
     @Published private(set) var history: [CameraAlert] = []
+    @Published private(set) var lightConnections: [String: Bool] = [:]
     @Published var globalMute = false { didSet { defaults.set(globalMute, forKey: "globalMute") } }
     @Published var motionAlerts = true { didSet { defaults.set(motionAlerts, forKey: "motionAlerts") } }
     @Published var personAlerts = true { didSet { defaults.set(personAlerts, forKey: "personAlerts") } }
@@ -20,18 +21,57 @@ final class Watcher: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var rolloverTimer: Timer?
     private var sleeping = false
+    let lights: MotionLights
+    private var refreshingLights = false
+    private var lightsStopped = false
     private var quitting = false
     var onStatusChange: (() -> Void)?
     var onStopped: (() -> Void)?
 
-    init(defaults: UserDefaults = UserDefaults(suiteName: "com.tapomymac.app") ?? .standard) {
+    init(defaults: UserDefaults = UserDefaults(suiteName: "com.tapomymac.app") ?? .standard,
+         lights: MotionLights = MotionLights()) {
+        self.lights = lights
         self.defaults = defaults
         cameras = read([Camera].self, key: "cameras") ?? []
         history = read([CameraAlert].self, key: "history") ?? []
         globalMute = defaults.bool(forKey: "globalMute")
         motionAlerts = defaults.object(forKey: "motionAlerts") as? Bool ?? true
         personAlerts = defaults.object(forKey: "personAlerts") as? Bool ?? true
+        lights.onConnection = { [weak self] original, resolved, online in
+            self?.updateLight(original, resolved: resolved, online: online)
+        }
         pruneHistory()
+    }
+
+    func lightStatus(_ rule: LightRule) -> String {
+        guard let online = lightConnections[rule.key] else { return "Checking…" }
+        return online ? "Connected" : "Offline"
+    }
+
+    private func updateLight(_ original: LightRule, resolved: LightRule, online: Bool) {
+        guard !sleeping, !quitting else { return }
+        if lightConnections[original.key] != online { lightConnections[original.key] = online }
+        if lightConnections[resolved.key] != online { lightConnections[resolved.key] = online }
+        var changed = false
+        for index in cameras.indices {
+            guard var rule = cameras[index].lightRule,
+                  rule.key == original.key || rule.key == resolved.key else { continue }
+            guard online, rule.host != resolved.host || rule.deviceID != resolved.deviceID else { continue }
+            rule.host = resolved.host
+            rule.deviceID = resolved.deviceID
+            cameras[index].lightRule = rule
+            changed = true
+        }
+        if changed { persist(cameras, key: "cameras") }
+        onStatusChange?()
+    }
+
+    func refreshLights(scan: Bool = false) {
+        guard !sleeping, !quitting, scan || !refreshingLights else { return }
+        let rules = cameras.compactMap(\.lightRule)
+        guard !rules.isEmpty else { return }
+        refreshingLights = true
+        lights.refresh(rules, scan: scan) { [weak self] in self?.refreshingLights = false }
     }
 
     func start() {
@@ -45,8 +85,12 @@ final class Watcher: ObservableObject {
             },
         ]
         rolloverTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pruneHistory() }
+            Task { @MainActor in
+                self?.pruneHistory()
+                self?.refreshLights()
+            }
         }
+        refreshLights(scan: true)
         cameras.forEach { connect($0.id) }
     }
 
@@ -77,6 +121,7 @@ final class Watcher: ObservableObject {
             cameras.append(camera)
         }
         persist(cameras, key: "cameras")
+        if camera.lightRule != nil { refreshLights(scan: true) }
         setState(CameraState(status: sleeping ? "Mac asleep" : "Connecting…"), camera.id)
         if let worker = workers[camera.id] {
             refreshing.insert(camera.id)
@@ -123,7 +168,12 @@ final class Watcher: ObservableObject {
         rolloverTimer?.invalidate()
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         workers.values.forEach { $0.stop() }
-        return workers.isEmpty
+        lights.finish { [weak self] in
+            guard let self else { return }
+            self.lightsStopped = true
+            if self.workers.isEmpty { self.onStopped?() }
+        }
+        return false
     }
 
     private func connect(_ id: UUID) {
@@ -156,7 +206,7 @@ final class Watcher: ObservableObject {
         workerTokens[id] = nil
         workers[id] = nil
         if quitting {
-            if workers.isEmpty { onStopped?() }
+            if workers.isEmpty && lightsStopped { onStopped?() }
             return
         }
         guard cameras.contains(where: { $0.id == id }) else { return }
@@ -175,6 +225,8 @@ final class Watcher: ObservableObject {
 
     private func sleep() {
         sleeping = true
+        lightConnections.removeAll()
+        lights.finish()
         for camera in cameras {
             states[camera.id]?.status = "Mac asleep"
             states[camera.id]?.active = []
@@ -185,6 +237,7 @@ final class Watcher: ObservableObject {
 
     private func wake() {
         sleeping = false
+        refreshLights(scan: true)
         pruneHistory()
         for camera in cameras {
             if workers[camera.id] != nil {
@@ -206,16 +259,18 @@ final class Watcher: ObservableObject {
         }
 
         guard message.kind == "event", let detection = message.detection, let active = message.active else { return }
-        if state.record(detection, active: active) {
+        let source = camera.hasDualLens && detection == .person ? message.source : nil
+        if state.record(detection, active: active, source: source, personSources: message.personSources) {
             let raw = message.timestamp ?? Date().timeIntervalSince1970
             let normalized = raw + (message.timestamp == nil ? 0 : message.clockOffset ?? 0)
             let alert = CameraAlert(
                 cameraID: cameraID, cameraName: camera.name, detection: detection,
                 time: Date(timeIntervalSince1970: normalized),
-                cameraTime: Date(timeIntervalSince1970: raw)
+                cameraTime: Date(timeIntervalSince1970: raw), source: source
             )
             state.alerts[detection] = alert
             saveToHistory(alert)
+            if let rule = camera.lightRule, detection == rule.trigger { lights.trigger(rule) }
             let enabled = detection == .motion ? motionAlerts : personAlerts
             if enabled && !globalMute && !camera.muted { post(alert) }
         }
@@ -233,7 +288,7 @@ final class Watcher: ObservableObject {
     private func post(_ alert: CameraAlert) {
         let content = UNMutableNotificationContent()
         content.title = alert.cameraName
-        content.body = alert.detection.title
+        content.body = alert.detectionTitle
         content.sound = .default
         var userInfo: [String: Any] = ["alertID": alert.id.uuidString]
         userInfo["alert"] = try? JSONEncoder().encode(alert)

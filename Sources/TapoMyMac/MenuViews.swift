@@ -27,6 +27,7 @@ struct CameraSettings: View {
     @State private var testToken: UUID?
     @State private var confirmingRemoval = false
     @State private var showingScan = false
+    @State private var showingLightSettings = false
     @State private var showingPhoneSharing = false
     @State private var scanWorker: CameraWorker?
     @State private var scanToken: UUID?
@@ -95,6 +96,17 @@ struct CameraSettings: View {
                 }
                 .textFieldStyle(.roundedBorder)
                 Text("Passwords are stored in Keychain.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Govee Light Alert…") { showingLightSettings = true }
+                    if let rule = draft.lightRule {
+                        Text(rule.trigger.title).foregroundStyle(.secondary)
+                        if watcher.lightConnections[rule.key] != nil {
+                            Text(watcher.lightStatus(rule)).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Off").foregroundStyle(.secondary)
+                    }
+                }
                 Spacer(minLength: 4)
                 if !feedback.isEmpty {
                     Text(feedback).font(.callout).foregroundStyle(.secondary)
@@ -124,6 +136,14 @@ struct CameraSettings: View {
             }
         }
         .sheet(isPresented: $showingScan, onDismiss: cancelScan) { scanSheet }
+        .onChange(of: watcher.cameras.first { $0.id == selected }?.lightRule) { old, new in
+            guard let old, let new, draft.lightRule?.key == old.key else { return }
+            draft.lightRule?.host = new.host
+            draft.lightRule?.deviceID = new.deviceID
+        }
+        .sheet(isPresented: $showingLightSettings) {
+            LightSettings(rule: draft.lightRule, watcher: watcher) { draft.lightRule = $0 }
+        }
         .sheet(isPresented: $showingPhoneSharing) { PhoneSharingSheet(cameras: watcher.cameras) }
         .onDisappear {
             cancelTest()
@@ -412,9 +432,9 @@ struct HistoryWindow: View {
                     TableColumn("Camera", value: \.cameraName)
                         .width(min: 115, ideal: 140)
                     TableColumn("Detection") { alert in
-                        Label(alert.detection.title, systemImage: alert.detection.symbol)
+                        Label(alert.detectionTitle, systemImage: alert.detection.symbol)
                             .foregroundStyle(alert.detection.tint)
-                    }.width(min: 125, ideal: 155)
+                    }.width(min: 145, ideal: 220)
                     TableColumn("Recording") { alert in
                         if let camera = watcher.cameras.first(where: { $0.id == alert.cameraID }), camera.kind == .tapo {
                             Button("View Clip") { showClip(alert) }

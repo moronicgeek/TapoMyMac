@@ -77,7 +77,15 @@ def event_identity(topic, message):
     return (topic, *identifiers)
 
 
-def emit_events(reply, parser, active_sources):
+def video_source(identity):
+    fields = dict(identity[1])
+    for name in ("VideoSource", "VideoSourceToken", "VideoSourceConfigurationToken", "VideoSourceConfiguration"):
+        if fields.get(name):
+            return fields[name]
+    return None
+
+
+def emit_events(reply, parser, active_sources, *, dual_lens=False):
     notices = getattr(reply, "NotificationMessage", None) or []
     topics = parser.get_extracted_texts("topic", len(notices))
     camera_now = timestamp(getattr(reply, "CurrentTime", None))
@@ -106,8 +114,14 @@ def emit_events(reply, parser, active_sources):
                 sources.add(identity)
             else:
                 sources.discard(identity)
+            fields = {}
+            if dual_lens and kind == "person":
+                # A second source can start while the camera-wide alarm is already active.
+                fields["source"] = video_source(identity)
+                fields["personSources"] = sorted({token for item in sources if (token := video_source(item))})
             send(
                 "event",
+                **fields,
                 detection=kind,
                 active=bool(sources),
                 timestamp=timestamp(message.get("UtcTime")),
@@ -239,7 +253,7 @@ def watch(request, test=False):
                     backoff = 1
                 if test:
                     return
-                emit_events(reply, parser, active_sources)
+                emit_events(reply, parser, active_sources, dual_lens=request.get("dualLens") is True)
                 stop_signal().wait(max(0, 0.25 - (time.monotonic() - before)))
         except Exception as error:
             if stop_signal().is_set():

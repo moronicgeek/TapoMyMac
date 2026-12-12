@@ -29,7 +29,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Tapo My Mac connects to your cameras and can share their settings with your Android phone.</string>
+    <string>Tapo My Mac connects to your cameras and Govee lights and can share their settings with your Android phone.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_tapomymac._tcp</string>

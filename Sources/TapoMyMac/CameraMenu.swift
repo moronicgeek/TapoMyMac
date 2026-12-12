@@ -45,6 +45,7 @@ final class CameraMenu: NSObject, NSMenuDelegate {
     private let showClip: (CameraAlert) -> Void
     private let quit: () -> Void
     private static let clipCommandTag = 1
+    private static let lightStatusTag = 2
 
     init(
         watcher: Watcher,
@@ -123,6 +124,9 @@ final class CameraMenu: NSObject, NSMenuDelegate {
             }
             item.image = NSImage(systemSymbolName: detection?.symbol ?? "video", accessibilityDescription: nil)
             item.submenu?.item(withTag: Self.clipCommandTag)?.isEnabled = state.latest != nil
+            if let rule = watcher.cameras.first(where: { $0.id == camera.id })?.lightRule {
+                item.submenu?.item(withTag: Self.lightStatusTag)?.title = "Govee · " + watcher.lightStatus(rule)
+            }
         }
     }
 
@@ -138,6 +142,11 @@ final class CameraMenu: NSObject, NSMenuDelegate {
             }
             clip.tag = Self.clipCommandTag
             submenu.addItem(clip)
+        }
+        if camera.lightRule != nil {
+            let light = information("Govee")
+            light.tag = Self.lightStatusTag
+            submenu.addItem(light)
         }
         submenu.addItem(.separator())
         submenu.addItem(command("Mute Notifications", checked: camera.muted) { [watcher] in

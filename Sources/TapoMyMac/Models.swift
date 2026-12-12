@@ -41,6 +41,7 @@ struct Camera: Codable, Identifiable, Equatable {
     var port = 2020
     var muted = false
     var dualLens: Bool?
+    var lightRule: LightRule?
     private var cameraKind: Kind?
 
     var hasDualLens: Bool { kind == .tapo && dualLens == true }
@@ -64,6 +65,12 @@ struct CameraAlert: Codable, Identifiable {
     let detection: Detection
     let time: Date
     let cameraTime: Date
+    var source: String?
+
+    var detectionTitle: String {
+        guard let source else { return detection.title }
+        return "\(detection.title) · Source \(source)"
+    }
 }
 
 struct CameraState {
@@ -73,6 +80,7 @@ struct CameraState {
     var active = Set<Detection>()
     var alerts: [Detection: CameraAlert] = [:]
     private var lastActive = Set<Detection>()
+    private var activePersonSources = Set<String>()
     private var highlightUntil: [Detection: Date] = [:]
 
     init(status: String = "Connecting…") {
@@ -83,10 +91,17 @@ struct CameraState {
         active.compactMap { alerts[$0] }.max { $0.time < $1.time }
     }
 
-    mutating func record(_ detection: Detection, active isActive: Bool, receivedAt: Date = .now) -> Bool {
+    mutating func record(_ detection: Detection, active isActive: Bool, source: String? = nil,
+                         personSources: [String]? = nil, receivedAt: Date = .now) -> Bool {
+        var sourceStarted = false
+        if detection == .person {
+            let current = Set(personSources ?? [])
+            if let source { sourceStarted = current.contains(source) && !activePersonSources.contains(source) }
+            activePersonSources = current
+        }
         if isActive {
             active.insert(detection)
-            let started = lastActive.insert(detection).inserted
+            let started = lastActive.insert(detection).inserted || sourceStarted
             if started {
                 highlightUntil[detection] = receivedAt.addingTimeInterval(Self.minimumHighlight)
             }
@@ -108,6 +123,8 @@ struct HelperMessage: Decodable {
     let kind: String
     let detection: Detection?
     let active: Bool?
+    let source: String?
+    let personSources: [String]?
     let timestamp: Double?
     let clockOffset: Double?
     let message: String?

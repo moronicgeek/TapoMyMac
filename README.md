@@ -11,9 +11,19 @@ Alert History records today’s detections even when notifications are muted. Cl
 - **All Cameras…** opens a dashboard with a High Quality live tile for each configured camera. Simultaneous High Quality playback across multiple physical cameras is still unverified.
 - See [plan.md](plan.md) for the verification checklist.
 
+## Govee light alerts on Mac
+
+In Govee Home, enable **LAN Control** for the strip and connect it to the Mac’s local network. In **Manage Cameras**, select a camera and open **Govee Light Alert…**. Enable the alert and choose **Scan for Strips**. A single result fills an empty address automatically. If several devices reply, select your strip by model and address under **Scan results**. You can also enter an address manually. Choose **Check** to read the strip’s status. Select **Person detected** or **Motion detected**, a color, and a duration. Choose **Done**, then **Save Changes**. New and existing cameras start with lighting disabled.
+
+The Mac remembers the strip’s Govee device ID and last working address. Existing rules link automatically when the strip identifies itself at the saved address. The app scans at launch and wake, checks connectivity every 30 seconds and rescans if the strip stops responding. When a linked strip moves, all cameras using it follow the new address. Open a camera’s submenu to see the connection status.
+
+The Mac sends commands directly to the strip when the selected detection starts, including when macOS alerts are muted. A new matching event extends the current alert. At expiry, the Mac checks the strip before restoring its previous solid color or white temperature and power state. A detectable manual change takes precedence. Select **Only alert when the strip is off** to avoid interrupting animated scenes. The LAN status response does not identify the current scene. [Govee LAN guide](https://app-h5.govee.com/user-manual/wlan-guide)
+
 ## Tapo C575D
 
 In **Manage Cameras**, scan for the C575D or choose **TP-Link Tapo** and enable **C575D dual lens**. You can also enable it on an existing camera. Enter the local Camera Account from the Tapo app and save.
+
+When the camera reports a distinct ONVIF video source for each lens, overlapping person detections produce separate alerts. Alert History shows the source identifier supplied by the camera. If the camera sends a single combined event, the Mac can only show the camera-wide alert.
 
 In **Live View** or **All Cameras**, switch between **Wide-angle** and **Telephoto**. On the telephoto view, movement buttons appear for the directions the camera advertises over ONVIF. Each view opens one lens at a time. High and Standard quality use RTSP streams 1 and 2 for wide-angle, and 6 and 7 for telephoto. Stream selection and PTZ profile selection have automated coverage. Physical C575D verification is pending. [TP-Link streaming guide](https://www.tp-link.com/nordic/support/faq/2680/)
 

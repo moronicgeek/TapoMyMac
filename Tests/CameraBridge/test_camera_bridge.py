@@ -418,6 +418,16 @@ class CameraBridgeTests(unittest.TestCase):
             self.emit_detection(state, alarm, "State", "0")
         self.assertEqual([msg.kwargs["active"] for msg in send.call_args_list], [True] * 7 + [False])
 
+    def test_dual_lens_people_report_current_source_and_active_lenses(self):
+        topic = "tns1:RuleEngine/PeopleDetector/People"
+        state = {}
+        with patch.object(bridge, "send") as send:
+            for token, value in [("1", "true"), ("2", "true"), ("1", "false"), ("2", "false")]:
+                self.emit_detection(state, topic, "IsPeople", value, source_token=token, dual_lens=True)
+        self.assertEqual([(item.kwargs.get("source"), item.kwargs.get("personSources"), item.kwargs["active"])
+                          for item in send.call_args_list],
+                         [("1", ["1"], True), ("2", ["1", "2"], True), ("1", ["2"], True), ("2", [], False)])
+
     def test_ignores_unmapped_topics_fields_and_values(self):
         with patch.object(bridge, "send") as send:
             for topic, field, value in [
@@ -428,7 +438,7 @@ class CameraBridgeTests(unittest.TestCase):
                 self.emit_detection({}, topic, field, value)
         send.assert_not_called()
 
-    def emit_detection(self, state, topic, field, value, *, source_token="fixture", key=None, operation="Initialized"):
+    def emit_detection(self, state, topic, field, value, *, source_token="fixture", key=None, operation="Initialized", dual_lens=False):
         namespace = "{http://www.onvif.org/ver10/schema}"
         message = etree.Element(namespace + "Message", PropertyOperation=operation)
         source = etree.SubElement(message, namespace + "Source")
@@ -442,7 +452,7 @@ class CameraBridgeTests(unittest.TestCase):
         notice = SimpleNamespace(Message=SimpleNamespace(_value_1=[message]))
         reply = SimpleNamespace(NotificationMessage=[notice])
         parser = SimpleNamespace(get_extracted_texts=lambda *_: [topic])
-        bridge.emit_events(reply, parser, state)
+        bridge.emit_events(reply, parser, state, dual_lens=dual_lens)
 
     def test_clip_match_requires_unique_interval_containing_event(self):
         recordings = [
